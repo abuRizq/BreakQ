@@ -1,0 +1,372 @@
+# Historical Economic Calendar for BreakQ Backtesting
+#
+# Contains scheduled events spanning the synthetic data window
+# (~Jan 2025 through Jun 2026). Events are modeled after real-world
+# FOMC, CPI, and NFP schedules, plus representative asset-specific events.
+#
+# This file is loaded by the FundamentalFilter via:
+#   fundamentals.calendar_file: config/historical-calendar.yaml
+
+events:
+  # ─── 2025 Q1: US macro ─────────────────────────────────────────
+  - ts: 2025-01-15T13:30:00Z
+    name: US CPI (Dec 2024)
+    impact: high
+    scope: global
+    source: BLS release calendar
+
+  - ts: 2025-01-29T19:00:00Z
+    name: FOMC rate decision (Jan)
+    impact: high
+    scope: global
+    source: federalreserve.gov
+
+  - ts: 2025-02-07T13:30:00Z
+    name: US nonfarm payrolls (Jan)
+    impact: high
+    scope: global
+    source: BLS release calendar
+
+  - ts: 2025-02-12T13:30:00Z
+    name: US CPI (Jan)
+    impact: high
+    scope: global
+    source: BLS release calendar
+
+  - ts: 2025-03-07T13:30:00Z
+    name: US nonfarm payrolls (Feb)
+    impact: high
+    scope: global
+    source: BLS release calendar
+
+  - ts: 2025-03-12T12:30:00Z
+    name: US CPI (Feb)
+    impact: high
+    scope: global
+    source: BLS release calendar
+
+  - ts: 2025-03-19T18:00:00Z
+    name: FOMC rate decision (Mar)
+    impact: high
+    scope: global
+    source: federalreserve.gov
+
+  # ─── 2025 Q2: US macro ─────────────────────────────────────────
+  - ts: 2025-04-04T12:30:00Z
+    name: US nonfarm payrolls (Mar)
+    impact: high
+    scope: global
+    source: BLS release calendar
+
+  - ts: 2025-04-10T12:30:00Z
+    name: US CPI (Mar)
+    impact: high
+    scope: global
+    source: BLS release calendar
+
+  - ts: 2025-05-02T12:30:00Z
+    name: US nonfarm payrolls (Apr)
+    impact: high
+    scope: global
+    source: BLS release calendar
+
+  - ts: 2025-05-07T18:00:00Z
+    name: FOMC rate decision (May)
+    impact: high
+    scope: global
+    source: federalreserve.gov
+
+  - ts: 2025-05-13T12:30:00Z
+    name: US CPI (Apr)
+    impact: high
+    scope: global
+    source: BLS release calendar
+
+  - ts: 2025-06-06T12:30:00Z
+    name: US nonfarm payrolls (May)
+    impact: high
+    scope: global
+    source: BLS release calendar
+
+  - ts: 2025-06-11T12:30:00Z
+    name: US CPI (May)
+    impact: high
+    scope: global
+    source: BLS release calendar
+
+  - ts: 2025-06-18T18:00:00Z
+    name: FOMC rate decision (Jun)
+    impact: high
+    scope: global
+    source: federalreserve.gov
+
+  # ─── 2025 Q3: US macro ─────────────────────────────────────────
+  - ts: 2025-07-03T12:30:00Z
+    name: US nonfarm payrolls (Jun)
+    impact: high
+    scope: global
+    source: BLS release calendar
+
+  - ts: 2025-07-10T12:30:00Z
+    name: US CPI (Jun)
+    impact: high
+    scope: global
+    source: BLS release calendar
+
+  - ts: 2025-07-30T18:00:00Z
+    name: FOMC rate decision (Jul)
+    impact: high
+    scope: global
+    source: federalreserve.gov
+
+  - ts: 2025-08-01T12:30:00Z
+    name: US nonfarm payrolls (Jul)
+    impact: high
+    scope: global
+    source: BLS release calendar
+
+  - ts: 2025-08-12T12:30:00Z
+    name: US CPI (Jul)
+    impact: high
+    scope: global
+    source: BLS release calendar
+
+  - ts: 2025-09-05T12:30:00Z
+    name: US nonfarm payrolls (Aug)
+    impact: high
+    scope: global
+    source: BLS release calendar
+
+  - ts: 2025-09-10T12:30:00Z
+    name: US CPI (Aug)
+    impact: high
+    scope: global
+    source: BLS release calendar
+
+  - ts: 2025-09-17T18:00:00Z
+    name: FOMC rate decision (Sep)
+    impact: high
+    scope: global
+    source: federalreserve.gov
+
+  # ─── 2025 Q4: US macro ─────────────────────────────────────────
+  - ts: 2025-10-03T12:30:00Z
+    name: US nonfarm payrolls (Sep)
+    impact: high
+    scope: global
+    source: BLS release calendar
+
+  - ts: 2025-10-14T12:30:00Z
+    name: US CPI (Sep)
+    impact: high
+    scope: global
+    source: BLS release calendar
+
+  - ts: 2025-11-05T18:00:00Z
+    name: FOMC rate decision (Nov)
+    impact: high
+    scope: global
+    source: federalreserve.gov
+
+  - ts: 2025-11-07T13:30:00Z
+    name: US nonfarm payrolls (Oct)
+    impact: high
+    scope: global
+    source: BLS release calendar
+
+  - ts: 2025-11-12T13:30:00Z
+    name: US CPI (Oct)
+    impact: high
+    scope: global
+    source: BLS release calendar
+
+  - ts: 2025-12-05T13:30:00Z
+    name: US nonfarm payrolls (Nov)
+    impact: high
+    scope: global
+    source: BLS release calendar
+
+  - ts: 2025-12-10T13:30:00Z
+    name: US CPI (Nov)
+    impact: high
+    scope: global
+    source: BLS release calendar
+
+  - ts: 2025-12-17T19:00:00Z
+    name: FOMC rate decision (Dec)
+    impact: high
+    scope: global
+    source: federalreserve.gov
+
+  # ─── 2026 Q1: US macro ─────────────────────────────────────────
+  - ts: 2026-01-10T13:30:00Z
+    name: US nonfarm payrolls (Dec)
+    impact: high
+    scope: global
+    source: BLS release calendar
+
+  - ts: 2026-01-15T13:30:00Z
+    name: US CPI (Dec)
+    impact: high
+    scope: global
+    source: BLS release calendar
+
+  - ts: 2026-01-29T19:00:00Z
+    name: FOMC rate decision (Jan)
+    impact: high
+    scope: global
+    source: federalreserve.gov
+
+  - ts: 2026-02-06T13:30:00Z
+    name: US nonfarm payrolls (Jan)
+    impact: high
+    scope: global
+    source: BLS release calendar
+
+  - ts: 2026-02-11T13:30:00Z
+    name: US CPI (Jan)
+    impact: high
+    scope: global
+    source: BLS release calendar
+
+  - ts: 2026-03-06T13:30:00Z
+    name: US nonfarm payrolls (Feb)
+    impact: high
+    scope: global
+    source: BLS release calendar
+
+  - ts: 2026-03-11T12:30:00Z
+    name: US CPI (Feb)
+    impact: high
+    scope: global
+    source: BLS release calendar
+
+  - ts: 2026-03-18T18:00:00Z
+    name: FOMC rate decision (Mar)
+    impact: high
+    scope: global
+    source: federalreserve.gov
+
+  # ─── 2026 Q2: US macro ─────────────────────────────────────────
+  - ts: 2026-04-03T12:30:00Z
+    name: US nonfarm payrolls (Mar)
+    impact: high
+    scope: global
+    source: BLS release calendar
+
+  - ts: 2026-04-14T12:30:00Z
+    name: US CPI (Mar)
+    impact: high
+    scope: global
+    source: BLS release calendar
+
+  - ts: 2026-05-01T12:30:00Z
+    name: US nonfarm payrolls (Apr)
+    impact: high
+    scope: global
+    source: BLS release calendar
+
+  - ts: 2026-05-06T18:00:00Z
+    name: FOMC rate decision (May)
+    impact: high
+    scope: global
+    source: federalreserve.gov
+
+  - ts: 2026-05-12T12:30:00Z
+    name: US CPI (Apr)
+    impact: high
+    scope: global
+    source: BLS release calendar
+
+  - ts: 2026-06-05T12:30:00Z
+    name: US nonfarm payrolls (May)
+    impact: high
+    scope: global
+    source: BLS release calendar
+
+  - ts: 2026-06-10T12:30:00Z
+    name: US CPI (May)
+    impact: high
+    scope: global
+    source: BLS release calendar
+
+  - ts: 2026-06-17T18:00:00Z
+    name: FOMC rate decision (Jun)
+    impact: high
+    scope: global
+    source: federalreserve.gov
+
+  # ─── Asset-specific events ────────────────────────────────────
+  - ts: 2025-03-13T00:00:00Z
+    name: Ethereum Pectra upgrade
+    impact: high
+    scope: ETH,ETHUSDT
+    source: ethereum.org
+
+  - ts: 2025-03-16T00:00:00Z
+    name: ARB token unlock (~92M ARB)
+    impact: medium
+    scope: ARB,ARBUSDT
+
+  - ts: 2025-05-01T00:00:00Z
+    name: SOL token unlock (validator rewards)
+    impact: medium
+    scope: SOL,SOLUSDT
+
+  - ts: 2025-06-15T00:00:00Z
+    name: DOT OpenGov treasury spend vote
+    impact: medium
+    scope: DOT,DOTUSDT
+
+  - ts: 2025-07-20T00:00:00Z
+    name: AVAX subnet incentive program launch
+    impact: medium
+    scope: AVAX,AVAXUSDT
+
+  - ts: 2025-09-01T00:00:00Z
+    name: Ethereum Fusaka upgrade window
+    impact: high
+    scope: ETH,ETHUSDT
+    source: ethereum.org
+
+  - ts: 2025-10-15T00:00:00Z
+    name: BNB quarterly token burn
+    impact: medium
+    scope: BNB,BNBUSDT
+
+  - ts: 2025-11-20T00:00:00Z
+    name: LINK staking v0.2 launch
+    impact: medium
+    scope: LINK,LINKUSDT
+
+  - ts: 2026-01-15T00:00:00Z
+    name: BNB quarterly token burn
+    impact: medium
+    scope: BNB,BNBUSDT
+
+  - ts: 2026-02-10T00:00:00Z
+    name: ADA Voltaire governance milestone
+    impact: medium
+    scope: ADA,ADAUSDT
+
+  - ts: 2026-03-20T00:00:00Z
+    name: XRP SEC case final hearing
+    impact: high
+    scope: XRP,XRPUSDT
+    source: court docket
+
+  - ts: 2026-04-15T00:00:00Z
+    name: BNB quarterly token burn
+    impact: medium
+    scope: BNB,BNBUSDT
+
+  - ts: 2026-05-15T00:00:00Z
+    name: SOL validator stake unlock wave
+    impact: medium
+    scope: SOL,SOLUSDT
+
+  - ts: 2026-06-01T00:00:00Z
+    name: Ethereum protocol upgrade window
+    impact: medium
+    scope: ETH,ETHUSDT
+    source: ethereum.org
