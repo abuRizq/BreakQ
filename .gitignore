@@ -6,7 +6,7 @@ venv/
 build/
 dist/
 .cache/
-data/
+/data/
 output/
 .pytest_cache/
 *.db

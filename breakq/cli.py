@@ -20,6 +20,7 @@ from rich.table import Table
 from . import __version__
 from .alerts import build_notifier
 from .backtest import Backtester
+from .backtest.reports import generate_detailed_reports
 from .config import EngineConfig, load_config
 from .data import BinanceProvider, CachedProvider, DataError, SyntheticProvider, YahooProvider
 from .engine import PaperTrader, Scanner
@@ -207,6 +208,9 @@ def cmd_backtest(cfg: EngineConfig, args) -> int:
             )
         console.print(st)
 
+    if getattr(args, "detailed", False):
+        generate_detailed_reports(result, console)
+
     os.makedirs(cfg.paths.output_dir, exist_ok=True)
     stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
     trades_path = os.path.join(cfg.paths.output_dir, f"backtest_trades_{stamp}.csv")
@@ -255,6 +259,7 @@ def main(argv: list[str] | None = None) -> int:
     p_bt.add_argument("--bars", type=int, help="history length in bars")
     p_bt.add_argument("--equity", type=float, help="initial equity")
     p_bt.add_argument("--no-cache", action="store_true", help="bypass the data cache")
+    p_bt.add_argument("--detailed", action="store_true", help="print detailed breakdown reports")
 
     args = parser.parse_args(argv)
     _setup_logging(args.verbose)

@@ -1,0 +1,162 @@
+import logging
+import os
+import time
+from typing import Optional
+
+import pandas as pd
+import requests
+
+from .base import DataError, DataProvider
+
+log = logging.getLogger(__name__)
+
+
+class BinanceProvider(DataProvider):
+    """Binance REST API provider."""
+
+    def __init__(self, session: Optional[requests.Session] = None):
+        self.session = session or requests.Session()
+        self.calendar = "24/7"
+
+    def fetch_ohlcv(self, symbol: str, timeframe: str, limit: int) -> pd.DataFrame:
+        url = "https://api.binance.com/api/v3/klines"
+        all_klines = []
+        rem = limit + 1
+        end_time = None
+
+        while rem > 0:
+            batch = min(rem, 1000)
+            params = {"symbol": symbol, "interval": timeframe, "limit": batch}
+            if end_time is not None:
+                params["endTime"] = end_time
+
+            try:
+                resp = self.session.get(url, params=params)
+                resp.raise_for_status()
+            except Exception as e:
+                raise DataError(f"Binance fetch failed: {e}") from e
+
+            data = resp.json()
+            if not data:
+                break
+
+            all_klines = data + all_klines
+            rem -= len(data)
+            end_time = data[0][0] - 1
+
+            if len(data) < batch:
+                break
+
+        if not all_klines:
+            raise DataError(f"No data returned for {symbol}")
+
+        df = pd.DataFrame(all_klines, columns=[
+            "open_time", "open", "high", "low", "close", "volume",
+            "close_time", "qav", "num_trades", "tbbav", "tbqav", "ignore"
+        ])
+
+        df["open_time"] = pd.to_datetime(df["open_time"], unit="ms", utc=True)
+        df.set_index("open_time", inplace=True)
+
+        for col in ["open", "high", "low", "close", "volume"]:
+            df[col] = df[col].astype(float)
+
+        now_ms = int(time.time() * 1000)
+        if int(df["close_time"].iloc[-1]) > now_ms:
+            df = df.iloc[:-1]
+
+        return df[["open", "high", "low", "close", "volume"]].tail(limit)
+
+
+class YahooProvider(DataProvider):
+    """Yahoo Finance data provider."""
+
+    def __init__(self):
+        self.calendar = "NYSE"
+
+    def fetch_ohlcv(self, symbol: str, timeframe: str, limit: int) -> pd.DataFrame:
+        import yfinance as yf
+        try:
+            tf_map = {"1d": "1d", "1h": "60m"}
+            interval = tf_map.get(timeframe, "1d")
+            df = yf.download(symbol, period="max", interval=interval, progress=False)
+            if df.empty:
+                raise DataError(f"No data for {symbol}")
+            
+            if isinstance(df.columns, pd.MultiIndex):
+                df.columns = df.columns.droplevel(1)
+            df.columns = [c.lower() for c in df.columns]
+            
+            if df.index.tz is None:
+                df.index = df.index.tz_localize("UTC")
+            else:
+                df.index = df.index.tz_convert("UTC")
+                
+            return df[["open", "high", "low", "close", "volume"]].tail(limit)
+        except Exception as e:
+            raise DataError(f"Yahoo fetch failed: {e}") from e
+
+
+class SyntheticProvider(DataProvider):
+    """Provider that generates synthetic price data for testing."""
+
+    def __init__(self):
+        self.calendar = "24/7"
+
+    def fetch_ohlcv(self, symbol: str, timeframe: str, limit: int) -> pd.DataFrame:
+        import numpy as np
+        now = pd.Timestamp.now(tz="UTC")
+        idx = pd.date_range(end=now, periods=limit, freq="4h")
+        df = pd.DataFrame(index=idx, columns=["open", "high", "low", "close", "volume"])
+        
+        steps = np.random.randn(limit) * 0.01
+        prices = 100.0 * np.exp(np.cumsum(steps))
+        
+        df["close"] = prices
+        df["open"] = df["close"].shift(1).fillna(100.0)
+        df["high"] = df[["open", "close"]].max(axis=1) * (1 + np.abs(np.random.randn(limit)) * 0.005)
+        df["low"] = df[["open", "close"]].min(axis=1) * (1 - np.abs(np.random.randn(limit)) * 0.005)
+        df["volume"] = np.random.lognormal(10, 1, limit)
+        
+        return df
+
+
+class CachedProvider(DataProvider):
+    """Wraps another provider and caches data locally."""
+
+    def __init__(self, provider: DataProvider, cache_dir: str):
+        self.provider = provider
+        self.cache_dir = cache_dir
+        self.calendar = getattr(provider, "calendar", "24/7")
+
+    def fetch_ohlcv(self, symbol: str, timeframe: str, limit: int) -> pd.DataFrame:
+        os.makedirs(self.cache_dir, exist_ok=True)
+        safe_sym = symbol.replace("/", "_").replace("-", "_")
+        cache_path = os.path.join(self.cache_dir, f"{safe_sym}_{timeframe}.pkl")
+        
+        df = None
+        if os.path.exists(cache_path):
+            try:
+                cached = pd.read_pickle(cache_path)
+                if len(cached) >= limit:
+                    df = cached.tail(limit)
+            except Exception as e:
+                log.debug("Cache read failed: %s", e)
+        
+        if df is None:
+            df = self.provider.fetch_ohlcv(symbol, timeframe, limit)
+            try:
+                df.to_pickle(cache_path)
+            except Exception as e:
+                log.debug("Cache write failed: %s", e)
+                
+        return df
+
+__all__ = [
+    "BinanceProvider",
+    "CachedProvider",
+    "DataError",
+    "DataProvider",
+    "SyntheticProvider",
+    "YahooProvider",
+]
