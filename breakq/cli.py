@@ -1,0 +1,271 @@
+"""BreakQ command-line interface.
+
+  breakq scan      one scan of the universe, print qualifying setups
+  breakq run       continuous live scanning loop
+  breakq paper     live scanning + paper execution simulator
+  breakq backtest  historical simulation with full metrics
+"""
+from __future__ import annotations
+
+import argparse
+import logging
+import os
+import sys
+from datetime import datetime, timezone
+
+from rich.console import Console
+from rich.logging import RichHandler
+from rich.table import Table
+
+from . import __version__
+from .alerts import build_notifier
+from .backtest import Backtester
+from .config import EngineConfig, load_config
+from .data import BinanceProvider, CachedProvider, DataError, SyntheticProvider, YahooProvider
+from .engine import PaperTrader, Scanner
+from .signals import REGISTRY
+from .store import SignalStore
+
+log = logging.getLogger(__name__)
+console = Console()
+
+BANNER = (
+    f"BreakQ v{__version__} - quantitative breakout & momentum signal engine. "
+    "Research/educational tool: simulated execution only, not financial advice."
+)
+
+
+def _setup_logging(verbose: bool) -> None:
+    logging.basicConfig(
+        level=logging.DEBUG if verbose else logging.INFO,
+        format="%(message)s",
+        datefmt="[%X]",
+        handlers=[RichHandler(console=console, show_path=False, rich_tracebacks=True)],
+    )
+    logging.getLogger("urllib3").setLevel(logging.WARNING)
+
+
+def make_provider(name: str, cfg: EngineConfig):
+    if name == "binance":
+        return BinanceProvider()
+    if name == "yahoo":
+        return YahooProvider()
+    if name == "synthetic":
+        return SyntheticProvider()
+    raise SystemExit(f"unknown provider {name!r} (choose binance | yahoo | synthetic)")
+
+
+def build_strategies(cfg: EngineConfig) -> list:
+    out = []
+    for name, params in cfg.strategies.items():
+        cls = REGISTRY.get(name)
+        if cls is None:
+            log.warning("unknown strategy %r in config; skipping", name)
+            continue
+        if not (params or {}).get("enabled", True):
+            continue
+        out.append(cls(params))
+    if not out:
+        raise SystemExit("no strategies enabled")
+    return out
+
+
+def _apply_overrides(cfg: EngineConfig, args) -> None:
+    if getattr(args, "provider", None):
+        cfg.scan.provider = args.provider
+    if getattr(args, "symbols", None):
+        cfg.scan.symbols = [s.strip().upper() for s in args.symbols.split(",") if s.strip()]
+    if getattr(args, "timeframe", None):
+        cfg.scan.timeframe = args.timeframe
+    if getattr(args, "equity", None):
+        cfg.backtest.initial_equity = args.equity
+    if getattr(args, "bars", None):
+        cfg.backtest.bars = args.bars
+    if getattr(args, "min_score", None) is not None:
+        cfg.risk.min_score = args.min_score
+
+
+def _build_scanner(cfg: EngineConfig, with_store: bool = True) -> Scanner:
+    provider = make_provider(cfg.scan.provider, cfg)
+    strategies = build_strategies(cfg)
+    store = SignalStore(cfg.paths.db_path) if with_store else None
+    notifier = build_notifier(cfg.alerts, cfg.paths, console)
+    return Scanner(provider, strategies, cfg, store=store, notifier=notifier)
+
+
+# ---------------------------------------------------------------- commands
+def cmd_scan(cfg: EngineConfig, args) -> int:
+    scanner = _build_scanner(cfg)
+    sigs = scanner.scan_once()
+    if not sigs:
+        console.print(
+            f"[dim]No qualifying setups across {len(scanner.last_frames)} symbols "
+            f"({cfg.scan.timeframe}, min score {cfg.risk.min_score:.0f}).[/dim]"
+        )
+    else:
+        console.print(f"[bold]{len(sigs)} qualifying setup(s).[/bold]")
+    return 0
+
+
+def cmd_run(cfg: EngineConfig, args) -> int:
+    scanner = _build_scanner(cfg)
+    console.print(
+        f"Scanning {len(cfg.scan.symbols)} symbols on {cfg.scan.timeframe} "
+        f"every {args.poll or cfg.scan.poll_seconds}s. Ctrl+C to stop."
+    )
+    try:
+        scanner.run_loop(poll_seconds=args.poll, once=args.once)
+    except KeyboardInterrupt:
+        console.print("\n[dim]stopped.[/dim]")
+    return 0
+
+
+def cmd_paper(cfg: EngineConfig, args) -> int:
+    scanner = _build_scanner(cfg)
+    trader = PaperTrader(
+        scanner, cfg, store=scanner.store,
+        initial_equity=args.equity, console=console,
+    )
+    console.print(
+        f"Paper trading {len(cfg.scan.symbols)} symbols on {cfg.scan.timeframe}; "
+        f"state persists in {cfg.paths.db_path}. Ctrl+C to stop."
+    )
+    try:
+        trader.run(poll_seconds=args.poll, once=args.once)
+    except KeyboardInterrupt:
+        console.print("\n[dim]stopped (positions persisted).[/dim]")
+    return 0
+
+
+def _fmt_metric(key: str, value) -> str:
+    pct = {"total_return", "cagr", "max_drawdown", "win_rate", "volatility_ann"}
+    if key in pct:
+        return f"{value * 100:,.2f}%"
+    if isinstance(value, float):
+        return f"{value:,.3f}" if abs(value) < 1000 else f"{value:,.2f}"
+    return str(value)
+
+
+def cmd_backtest(cfg: EngineConfig, args) -> int:
+    provider = make_provider(cfg.scan.provider, cfg)
+    if cfg.scan.provider != "synthetic" and not args.no_cache:
+        provider = CachedProvider(provider, cache_dir=cfg.paths.cache_dir)
+    strategies = build_strategies(cfg)
+
+    data = {}
+    for sym in cfg.scan.symbols:
+        try:
+            df = provider.fetch_ohlcv(sym, cfg.scan.timeframe, limit=cfg.backtest.bars)
+        except DataError as exc:
+            log.warning("skipping %s: %s", sym, exc)
+            continue
+        if len(df) <= cfg.backtest.warmup_bars + 10:
+            log.warning("skipping %s: only %d bars (< warmup)", sym, len(df))
+            continue
+        data[sym] = df
+        log.info("%s: %d bars %s -> %s", sym, len(df), df.index[0].date(), df.index[-1].date())
+    if not data:
+        console.print("[red]no data available for any symbol[/red]")
+        return 1
+
+    bt = Backtester(strategies, cfg, calendar=provider.calendar)
+    result = bt.run(data, cfg.scan.timeframe)
+
+    m = result.metrics
+    table = Table(title=f"Backtest - {len(data)} symbols, {cfg.scan.timeframe}, "
+                        f"{', '.join(s.name for s in strategies)}")
+    table.add_column("metric")
+    table.add_column("value", justify="right")
+    order = [
+        "initial_equity", "final_equity", "total_return", "cagr", "sharpe", "sortino",
+        "max_drawdown", "calmar", "volatility_ann", "trades", "win_rate", "profit_factor",
+        "avg_r", "best_r", "worst_r", "avg_bars_held", "total_fees",
+    ]
+    for key in order:
+        if key in m:
+            table.add_row(key, _fmt_metric(key, m[key]))
+    console.print(table)
+    console.print(
+        f"signals: {result.signals_total} qualified, {result.signals_dropped} dropped "
+        "(position limits / gaps / sizing)"
+    )
+
+    # per-strategy breakdown
+    by_strat: dict = {}
+    for t in result.trades:
+        by_strat.setdefault(t.strategy, []).append(t)
+    if by_strat:
+        st = Table(title="Per-strategy")
+        for col in ("strategy", "trades", "win rate", "avg R", "net pnl"):
+            st.add_column(col, justify="right")
+        for name, ts_ in sorted(by_strat.items()):
+            wins = sum(1 for t in ts_ if t.pnl > 0)
+            st.add_row(
+                name, str(len(ts_)), f"{wins / len(ts_) * 100:,.1f}%",
+                f"{sum(t.r_multiple for t in ts_) / len(ts_):+.2f}",
+                f"{sum(t.pnl for t in ts_):,.2f}",
+            )
+        console.print(st)
+
+    os.makedirs(cfg.paths.output_dir, exist_ok=True)
+    stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+    trades_path = os.path.join(cfg.paths.output_dir, f"backtest_trades_{stamp}.csv")
+    equity_path = os.path.join(cfg.paths.output_dir, f"backtest_equity_{stamp}.csv")
+    if result.trades:
+        import pandas as pd
+
+        pd.DataFrame([t.to_dict() for t in result.trades]).to_csv(trades_path, index=False)
+        console.print(f"trades  -> {os.path.abspath(trades_path)}")
+    result.equity.to_csv(equity_path)
+    console.print(f"equity  -> {os.path.abspath(equity_path)}")
+    return 0
+
+
+# ---------------------------------------------------------------- argparse
+def _add_common(p: argparse.ArgumentParser) -> None:
+    p.add_argument("--config", help="YAML config file (see config/default.yaml)")
+    p.add_argument("--provider", choices=["binance", "yahoo", "synthetic"])
+    p.add_argument("--symbols", help="comma-separated symbol list")
+    p.add_argument("--timeframe", help="bar interval, e.g. 15m 1h 4h 1d")
+    p.add_argument("--min-score", type=float, dest="min_score")
+    p.add_argument("-v", "--verbose", action="store_true")
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(prog="breakq", description=BANNER)
+    parser.add_argument("--version", action="version", version=f"breakq {__version__}")
+    sub = parser.add_subparsers(dest="cmd", required=True)
+
+    p_scan = sub.add_parser("scan", help="scan the universe once and print setups")
+    _add_common(p_scan)
+
+    p_run = sub.add_parser("run", help="continuous signal scanning loop")
+    _add_common(p_run)
+    p_run.add_argument("--poll", type=int, help="seconds between scans")
+    p_run.add_argument("--once", action="store_true")
+
+    p_paper = sub.add_parser("paper", help="live paper-trading loop")
+    _add_common(p_paper)
+    p_paper.add_argument("--poll", type=int, help="seconds between cycles")
+    p_paper.add_argument("--once", action="store_true")
+    p_paper.add_argument("--equity", type=float, help="reset paper equity to this amount")
+
+    p_bt = sub.add_parser("backtest", help="historical simulation")
+    _add_common(p_bt)
+    p_bt.add_argument("--bars", type=int, help="history length in bars")
+    p_bt.add_argument("--equity", type=float, help="initial equity")
+    p_bt.add_argument("--no-cache", action="store_true", help="bypass the data cache")
+
+    args = parser.parse_args(argv)
+    _setup_logging(args.verbose)
+    console.print(f"[dim]{BANNER}[/dim]")
+
+    cfg = load_config(args.config)
+    _apply_overrides(cfg, args)
+
+    handlers = {"scan": cmd_scan, "run": cmd_run, "paper": cmd_paper, "backtest": cmd_backtest}
+    return handlers[args.cmd](cfg, args)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

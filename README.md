@@ -1,0 +1,153 @@
+# BreakQ
+
+An autonomous quantitative trading **signal engine** that scans real-time market
+data and generates scored, fully actionable breakout and momentum setups —
+entry, stop, targets, position size — with a built-in execution simulator,
+portfolio-level backtester, live paper trader, and SQLite persistence.
+
+> **Disclaimer:** research/educational software. Execution is *simulated only*
+> (there is deliberately no order routing and no exchange keys). Nothing here
+> is financial advice.
+
+```
+                        +-----------------------------+
+   Binance (live, no    |          Scanner            |   console panels
+   key) / Yahoo /  ---> |  closed bars only -> enrich | -> JSONL stream
+   synthetic            |  -> strategies -> score     |   webhook (optional)
+        |               +--------------+--------------+   SQLite (signals)
+        |  same code path              |
+        v                              v
+  +-----------+            +---------------------+      +------------------+
+  | Backtester| ---------> | Execution simulator | ---> | Portfolio + PnL  |
+  | (events)  |  signals   | conservative fills  |      | trades, metrics  |
+  +-----------+            +---------------------+      +------------------+
+```
+
+## Quick start
+
+```powershell
+python -m venv .venv
+.\.venv\Scripts\python -m pip install -r requirements.txt
+.\.venv\Scripts\python -m pip install -e .      # optional: enables the `breakq` command
+
+# offline self-contained demo (deterministic synthetic regimes)
+breakq backtest --provider synthetic --symbols ALPHA,BETA,GAMMA --timeframe 1h --bars 4000
+
+# real history, real frictions (Binance public data, no API key)
+breakq backtest --provider binance --symbols BTCUSDT,ETHUSDT,SOLUSDT --timeframe 4h --bars 2500
+
+# one live scan of the default 10-coin universe
+breakq scan
+
+# continuous scanning loop / live paper trading (state survives restarts)
+breakq run --poll 300
+breakq paper --config config/paper-demo.yaml
+
+# run the test suite
+.\.venv\Scripts\python -m pytest
+```
+
+`python -m breakq ...` works identically without installing the entry point.
+
+## Strategies (the math)
+
+All indicators are implemented from scratch in vectorized numpy/pandas
+(`breakq/indicators/ta.py`): EMA, Wilder RSI/ATR/ADX, Bollinger, Keltner,
+Donchian, rolling linear regression, volume z-score, percentile rank.
+
+**1. `breakout` — Donchian channel breakout.** Long on the *first* close above
+the prior 20-bar high (the channel is shifted one bar so the breakout bar can
+never define its own level), gated by a volume z-score surge (>= 0.8 over a
+50-bar window), an established or rising ADX, and the EMA-200 trend regime.
+Shorts are the mirror image.
+
+**2. `squeeze` — volatility squeeze release (TTM style).** A squeeze is "on"
+while the Bollinger Bands sit fully inside the Keltner Channel (volatility
+compression). After a minimum compression duration, the first bar that
+releases the squeeze fires in the direction of an expanding momentum
+oscillator (rolling linear regression of close minus a Donchian/SMA midline).
+
+**3. `momentum` — EMA-stack pullback continuation.** Requires the trend stack
+(EMA8 > EMA21 > EMA50, price above EMA200), ADX >= 20, a recent pullback that
+tagged the EMA21 +- 0.5 ATR zone, RSI inside a healthy continuation band
+(40-75 long), and a resumption trigger: close above the prior bar's high.
+
+### Composite scoring
+
+Each fired setup is graded on normalized [0,1] components — `trend` (regime
+alignment), `momentum` (ADX strength), `volume` (z-score confirmation),
+`quality` (setup-specific: breakout extension hump / squeeze duration / RSI
+positioning), `structure` (channel tightness / compression ratio / pullback
+depth) and `rs` (cross-sectional rank of risk-adjusted 63-bar momentum across
+the scanned universe). A weighted mean maps to a 0-100 score and an A/B/C/D
+grade; signals below `risk.min_score` (default 55) are discarded.
+
+### Risk model
+
+Stop = entry -/+ `stop_atr_mult` x ATR(14) (default 2.0). Targets at 1R / 2R /
+3R of initial risk. Size = `risk_per_trade` of equity (default 1%) divided by
+stop distance, capped at `max_position_pct` notional (default 25%).
+
+## Execution simulator (paper broker)
+
+Conservative, gap-aware bar fill model, in strict order per bar:
+
+1. **Stop first** — if a bar touches both the stop and a target, the stop is
+   assumed to fill (pessimistic). Gap opens beyond the stop fill at the open
+   with adverse slippage.
+2. **TP1** — scale out 50% at the first target (favourable gaps improve the
+   fill), then move the stop to breakeven.
+3. **Final target** — remainder taken off at the last R-multiple target.
+4. **Chandelier trail** — extreme close in favour minus 3 x ATR ratchets the
+   stop; it never loosens.
+
+Adverse slippage (5 bps) on all market/stop fills, commissions (10 bps) per
+side. Entries fill at the **next bar's open** in backtests; the live paper
+trader fills at the latest closed bar's close + slippage (a stated
+approximation of the next open).
+
+## Lookahead discipline
+
+* Strategy masks at bar *i* use information from bars <= *i* only — enforced
+  by a regression test that scrambles future bars and asserts past signals
+  are bit-identical.
+* Providers return **closed bars only**; the forming candle is always dropped.
+* Donchian levels are shifted; entries execute one bar after the signal.
+* Live scans reject stale series (delisted/halted symbols) and deduplicate
+  signals via a per-(symbol, strategy, direction) cooldown backed by SQLite,
+  so restarts don't re-alert.
+
+## Layout
+
+```
+breakq/
+  cli.py               command-line interface (scan | run | paper | backtest)
+  config.py            typed config + YAML overrides (config/default.yaml)
+  models.py            Signal / Position / Trade dataclasses
+  timeframes.py        interval math + annualization
+  indicators/ta.py     vectorized TA library (causal by construction)
+  data/                binance | yahoo | synthetic providers + CSV cache
+  signals/             features, 3 strategies, composite scoring, RS ranking
+  risk/sizing.py       ATR levels + fixed-fractional sizing
+  execution/           portfolio accounting + bar-fill simulator
+  backtest/            event-driven portfolio backtester + metrics
+  engine/              live scanner + persistent paper trader
+  store/db.py          SQLite: signals, trades, positions, kv state
+  alerts/notify.py     rich console / JSONL / webhook sinks
+tests/                 34 tests incl. no-lookahead and accounting identities
+```
+
+## Configuration
+
+Everything is tunable via YAML (see `config/default.yaml` for the annotated
+full reference) and overridable per-run with CLI flags (`--symbols`,
+`--timeframe`, `--provider`, `--min-score`, ...). Strategy parameters are
+validated — a typo in a param name fails loudly instead of being ignored.
+
+## Sample results
+
+Real Binance 4h data, 6 majors, ~14 months (2025-04 to 2026-06), default
+config with full slippage + commissions: **+25.3%** (Sharpe 0.89, win rate
+55.7%, profit factor 1.16, max drawdown -22.2%, 316 trades). Past performance
+of a backtest guarantees nothing; the period includes a broadly favourable
+crypto regime.

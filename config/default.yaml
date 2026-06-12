@@ -1,0 +1,78 @@
+# BreakQ engine configuration.
+# Every key here mirrors the built-in defaults; delete anything you don't
+# want to override. Load with:  breakq scan --config config/default.yaml
+
+risk:
+  stop_atr_mult: 2.0          # initial stop = entry -/+ 2.0 * ATR(14)
+  target_r_multiples: [1.0, 2.0, 3.0]
+  risk_per_trade: 0.01        # 1% of equity risked per trade
+  max_position_pct: 0.25      # cap notional at 25% of equity
+  max_open_positions: 5
+  qty_step: 0.0               # 0 = fractional quantities allowed
+  min_score: 55.0             # discard signals scoring below this
+  allow_short: true
+
+execution:
+  slippage_bps: 5.0           # adverse slippage on market/stop fills
+  commission_bps: 10.0        # per-side taker commission
+  tp1_fraction: 0.5           # scale out 50% at the first target
+  breakeven_after_tp1: true
+  trail_atr_mult: 3.0         # chandelier trailing stop in ATRs
+  trail_from_entry: false     # trail only after TP1 by default
+  exit_at_final_target: true
+
+scan:
+  provider: binance           # binance | yahoo | synthetic
+  symbols: [BTCUSDT, ETHUSDT, SOLUSDT, BNBUSDT, XRPUSDT, ADAUSDT, DOGEUSDT, AVAXUSDT, LINKUSDT, DOTUSDT]
+  timeframe: 4h               # 1m 5m 15m 30m 1h 4h 1d ...
+  lookback_bars: 420          # keep >= 210 so the EMA-200 trend filter is active
+  poll_seconds: 300
+  cooldown_bars: 12           # suppress repeat signals per (symbol, strategy, direction)
+
+backtest:
+  initial_equity: 100000.0
+  bars: 3000
+  warmup_bars: 210
+
+paths:
+  db_path: data/breakq.db
+  output_dir: output
+  jsonl_path: output/signals.jsonl
+  cache_dir: .cache
+
+alerts:
+  console: true
+  jsonl: true
+  webhook_url: ""             # optional: Discord/Slack-style JSON webhook
+
+strategies:
+  breakout:
+    enabled: true
+    # lookback: 20
+    # vol_z_min: 0.8
+    # adx_min: 18
+    # use_trend_filter: true
+  squeeze:
+    enabled: true
+    # bb_n: 20
+    # bb_k: 2.0
+    # kc_n: 20
+    # kc_mult: 1.5
+    # mom_n: 20
+    # min_squeeze_bars: 6
+  momentum:
+    enabled: true
+    # ema_fast: 8
+    # ema_mid: 21
+    # ema_slow: 50
+    # adx_min: 20
+    # pullback_atr: 0.5
+    # pullback_window: 6
+
+score_weights:
+  trend: 0.22
+  momentum: 0.18
+  volume: 0.18
+  quality: 0.18
+  structure: 0.14
+  rs: 0.10

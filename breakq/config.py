@@ -1,0 +1,134 @@
+"""Configuration: typed defaults, optionally overridden by a YAML file."""
+from __future__ import annotations
+
+import dataclasses
+import logging
+from dataclasses import dataclass, field
+
+import yaml
+
+log = logging.getLogger(__name__)
+
+DEFAULT_SYMBOLS = [
+    "BTCUSDT", "ETHUSDT", "SOLUSDT", "BNBUSDT", "XRPUSDT",
+    "ADAUSDT", "DOGEUSDT", "AVAXUSDT", "LINKUSDT", "DOTUSDT",
+]
+
+DEFAULT_STRATEGIES = {
+    "breakout": {"enabled": True},
+    "squeeze": {"enabled": True},
+    "momentum": {"enabled": True},
+}
+
+DEFAULT_SCORE_WEIGHTS = {
+    "trend": 0.22,
+    "momentum": 0.18,
+    "volume": 0.18,
+    "quality": 0.18,
+    "structure": 0.14,
+    "rs": 0.10,
+}
+
+
+@dataclass
+class RiskConfig:
+    stop_atr_mult: float = 2.0          # initial stop distance in ATRs
+    target_r_multiples: tuple = (1.0, 2.0, 3.0)
+    risk_per_trade: float = 0.01        # fraction of equity risked per trade
+    max_position_pct: float = 0.25      # max notional as fraction of equity
+    max_open_positions: int = 5
+    qty_step: float = 0.0               # round qty down to this step (0 = no rounding)
+    min_score: float = 55.0             # minimum composite score to act on
+    allow_short: bool = True
+
+
+@dataclass
+class ExecutionConfig:
+    slippage_bps: float = 5.0           # adverse slippage on market/stop fills
+    commission_bps: float = 10.0        # per-side commission (taker)
+    tp1_fraction: float = 0.5           # fraction scaled out at first target
+    breakeven_after_tp1: bool = True
+    trail_atr_mult: float = 3.0         # chandelier trail distance in ATRs
+    trail_from_entry: bool = False      # trail immediately vs. only after TP1
+    exit_at_final_target: bool = True   # take remainder off at last R target
+
+
+@dataclass
+class ScanConfig:
+    provider: str = "binance"
+    symbols: list = field(default_factory=lambda: list(DEFAULT_SYMBOLS))
+    timeframe: str = "4h"
+    lookback_bars: int = 420            # bars fetched per scan (>=210 for trend filter)
+    poll_seconds: int = 300
+    cooldown_bars: int = 12             # min bars between repeat signals per (sym, strat, dir)
+
+
+@dataclass
+class BacktestConfig:
+    initial_equity: float = 100_000.0
+    bars: int = 3000
+    warmup_bars: int = 210              # bars skipped before signals are eligible
+
+
+@dataclass
+class PathsConfig:
+    db_path: str = "data/breakq.db"
+    output_dir: str = "output"
+    jsonl_path: str = "output/signals.jsonl"
+    cache_dir: str = ".cache"
+
+
+@dataclass
+class AlertsConfig:
+    console: bool = True
+    jsonl: bool = True
+    webhook_url: str = ""               # optional: Discord/Slack-compatible JSON POST
+
+
+@dataclass
+class EngineConfig:
+    risk: RiskConfig = field(default_factory=RiskConfig)
+    execution: ExecutionConfig = field(default_factory=ExecutionConfig)
+    scan: ScanConfig = field(default_factory=ScanConfig)
+    backtest: BacktestConfig = field(default_factory=BacktestConfig)
+    paths: PathsConfig = field(default_factory=PathsConfig)
+    alerts: AlertsConfig = field(default_factory=AlertsConfig)
+    strategies: dict = field(default_factory=lambda: {k: dict(v) for k, v in DEFAULT_STRATEGIES.items()})
+    score_weights: dict = field(default_factory=lambda: dict(DEFAULT_SCORE_WEIGHTS))
+
+
+def _apply(dc, data: dict, path: str) -> None:
+    for key, value in data.items():
+        if not hasattr(dc, key):
+            log.warning("config: ignoring unknown key %s.%s", path, key)
+            continue
+        current = getattr(dc, key)
+        if dataclasses.is_dataclass(current) and isinstance(value, dict):
+            _apply(current, value, f"{path}.{key}")
+        elif isinstance(current, tuple) and isinstance(value, (list, tuple)):
+            setattr(dc, key, tuple(value))
+        else:
+            setattr(dc, key, value)
+
+
+def load_config(path: str | None = None) -> EngineConfig:
+    cfg = EngineConfig()
+    if not path:
+        return cfg
+    with open(path, "r", encoding="utf-8") as fh:
+        data = yaml.safe_load(fh) or {}
+    if not isinstance(data, dict):
+        raise ValueError(f"config file {path} must contain a YAML mapping")
+
+    strategies = data.pop("strategies", None)
+    if isinstance(strategies, dict):
+        for name, params in strategies.items():
+            merged = dict(cfg.strategies.get(name, {"enabled": True}))
+            merged.update(params or {})
+            cfg.strategies[name] = merged
+    weights = data.pop("score_weights", None)
+    if isinstance(weights, dict):
+        cfg.score_weights.update(weights)
+
+    _apply(cfg, data, "config")
+    return cfg

@@ -1,0 +1,69 @@
+"""Strategy interface and scalar scoring helpers."""
+from __future__ import annotations
+
+import math
+from abc import ABC, abstractmethod
+
+import pandas as pd
+
+
+def nz(x, default: float = 0.0) -> float:
+    """NaN/None-safe float coercion."""
+    try:
+        x = float(x)
+    except (TypeError, ValueError):
+        return default
+    return x if math.isfinite(x) else default
+
+
+def clip01(x: float) -> float:
+    x = nz(x)
+    return min(1.0, max(0.0, x))
+
+
+def sig01(x: float) -> float:
+    """Logistic squash to (0, 1)."""
+    x = max(-30.0, min(30.0, nz(x)))
+    return 1.0 / (1.0 + math.exp(-x))
+
+
+def hump(x: float, center: float, width: float) -> float:
+    """Gaussian bump: 1 at `center`, decaying with `width`. Rewards
+    'just right' values and penalizes both extremes."""
+    x = nz(x, default=center + 10 * width)
+    return math.exp(-((x - center) ** 2) / (2.0 * width ** 2))
+
+
+class Strategy(ABC):
+    """A setup detector.
+
+    compute() returns (long_mask, short_mask, frame) where the masks are
+    boolean Series aligned to the frame index: True at bar i means the setup
+    triggered on the close of bar i (using info from bars <= i only).
+    components() is evaluated lazily at fired bars and returns normalized
+    [0, 1] quality components keyed by the shared scoring vocabulary:
+    trend / momentum / volume / quality / structure.
+    """
+
+    name: str = "base"
+    DEFAULTS: dict = {}
+
+    def __init__(self, params: dict | None = None):
+        merged = {**self.DEFAULTS, **{k: v for k, v in (params or {}).items() if k != "enabled"}}
+        unknown = set(merged) - set(self.DEFAULTS)
+        if unknown:
+            raise ValueError(f"{self.name}: unknown params {sorted(unknown)}")
+        self.p = merged
+
+    @abstractmethod
+    def compute(self, fdf: pd.DataFrame) -> tuple[pd.Series, pd.Series, pd.DataFrame]:
+        ...
+
+    @abstractmethod
+    def components(self, fdf: pd.DataFrame, i: int, direction: str) -> dict:
+        ...
+
+    @staticmethod
+    def _fresh(mask: pd.Series) -> pd.Series:
+        """Keep only the first bar of each run of consecutive True values."""
+        return mask & ~mask.shift(1, fill_value=False)
