@@ -19,6 +19,7 @@ import pandas as pd
 
 from ..config import EngineConfig
 from ..execution import BarView, ExecutionSimulator, Portfolio
+from ..fundamentals import FundamentalFilter
 from ..ledger.snapshot import (
     build_blocked_update,
     build_filled_update,
@@ -68,11 +69,12 @@ class _SymbolData:
 
 class Backtester:
     def __init__(self, strategies: list, cfg: EngineConfig, calendar: str = "crypto",
-                 ledger=None):
+                 ledger=None, fundamentals=None):
         self.strategies = strategies
         self.cfg = cfg
         self.calendar = calendar
         self.ledger = ledger or NullLedgerWriter()
+        self.fundamentals = fundamentals or FundamentalFilter.disabled()
         self.sim = ExecutionSimulator(cfg.execution, cfg.risk)
 
     def _collect_signals(self, frames: dict[str, pd.DataFrame],
@@ -98,10 +100,25 @@ class Backtester:
                         comps = strat.components(fdf, i, direction)
                         rs_val = rs_component(ranks, sym, fdf.index[i], direction)
                         comps["rs"] = rs_val
+                        decision = self.fundamentals.evaluate(sym, direction, fdf.index[i])
+                        fund_snap = decision.to_snapshot() if self.fundamentals.enabled else None
+                        if decision.component is not None:
+                            comps["news"] = decision.component
                         sig = build_signal(
                             sym, timeframe, strat.name, direction, fdf, i,
                             comps, cfg.risk, cfg.score_weights,
                         )
+                        if not decision.allowed:
+                            # HOOK 1: Write VETOED signal row (fundamental/news veto)
+                            if cfg.ledger.include_vetoed:
+                                row = build_signal_row(
+                                    sig, fdf, i, comps, cfg.score_weights,
+                                    rs_val, universe_size, "VETOED",
+                                    cfg.risk, veto_reason=decision.reason,
+                                    fundamentals=fund_snap,
+                                )
+                                self.ledger.write(row)
+                            continue
                         if sig.score < cfg.risk.min_score:
                             # HOOK 1: Write VETOED signal row
                             if cfg.ledger.include_vetoed:
@@ -109,6 +126,7 @@ class Backtester:
                                     sig, fdf, i, comps, cfg.score_weights,
                                     rs_val, universe_size, "VETOED",
                                     cfg.risk, veto_reason="below_min_score",
+                                    fundamentals=fund_snap,
                                 )
                                 self.ledger.write(row)
                             continue
@@ -116,6 +134,7 @@ class Backtester:
                         row = build_signal_row(
                             sig, fdf, i, comps, cfg.score_weights,
                             rs_val, universe_size, "QUALIFIED", cfg.risk,
+                            fundamentals=fund_snap,
                         )
                         self.ledger.write(row)
                         events.setdefault(fdf.index[i], []).append(sig)

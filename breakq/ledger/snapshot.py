@@ -118,6 +118,7 @@ def build_signal_row(
     state: str,
     risk_cfg,
     veto_reason: str | None = None,
+    fundamentals: dict | None = None,
 ) -> dict:
     """Build a Phase 1 ledger row with the full features vector.
 
@@ -172,6 +173,7 @@ def build_signal_row(
                 "universe_size": universe_size,
             },
             "strategy_features": _extract_strategy_features(fdf, i, signal.strategy),
+            "fundamentals": fundamentals,
         },
         "scoring": {
             "components": {k: round(float(v), 4) for k, v in components.items()

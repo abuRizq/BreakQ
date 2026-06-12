@@ -27,6 +27,7 @@ DEFAULT_SCORE_WEIGHTS = {
     "quality": 0.18,
     "structure": 0.14,
     "rs": 0.10,
+    "news": 0.0,    # sentiment component; >0 only matters with fundamentals enabled
 }
 
 
@@ -96,6 +97,25 @@ class LedgerConfig:
 
 
 @dataclass
+class FundamentalsConfig:
+    """Fundamental & news filter: event blackout windows + news sentiment.
+
+    Disabled by default so existing configs and backtests are unchanged.
+    """
+    enabled: bool = False
+    news_provider: str = "cryptocompare"  # cryptocompare | file | none
+    news_file: str = ""                   # JSONL headlines (required for 'file')
+    calendar_file: str = ""               # YAML scheduled-event calendar (optional)
+    sentiment_veto: float = 0.5           # veto conflicting signals at |sentiment| >= this (0 = off)
+    sentiment_lookback_hours: float = 24.0
+    sentiment_half_life_hours: float = 6.0  # recency decay of headline weight
+    blackout_pre_hours: float = 12.0      # no new entries this long before an event
+    blackout_post_hours: float = 2.0      # ... and this long after it
+    min_impact: str = "high"              # blackout applies to events >= this impact
+    cache_ttl_seconds: int = 300          # live news API cache per asset
+
+
+@dataclass
 class EngineConfig:
     risk: RiskConfig = field(default_factory=RiskConfig)
     execution: ExecutionConfig = field(default_factory=ExecutionConfig)
@@ -104,6 +124,7 @@ class EngineConfig:
     paths: PathsConfig = field(default_factory=PathsConfig)
     alerts: AlertsConfig = field(default_factory=AlertsConfig)
     ledger: LedgerConfig = field(default_factory=LedgerConfig)
+    fundamentals: FundamentalsConfig = field(default_factory=FundamentalsConfig)
     strategies: dict = field(default_factory=lambda: {k: dict(v) for k, v in DEFAULT_STRATEGIES.items()})
     score_weights: dict = field(default_factory=lambda: dict(DEFAULT_SCORE_WEIGHTS))
 

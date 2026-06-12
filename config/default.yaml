@@ -53,6 +53,19 @@ ledger:
   include_stale: false        # log signals with invalid ATR / warmup
   compress_on_close: false    # gzip the ledger file when closing
 
+fundamentals:
+  enabled: false              # master switch for the fundamental/news filter
+  news_provider: cryptocompare  # cryptocompare (live, no key) | file (JSONL) | none
+  news_file: ""               # JSONL headlines; required when news_provider: file
+  calendar_file: ""           # scheduled events YAML (see config/calendar-example.yaml)
+  sentiment_veto: 0.5         # veto signals fighting |sentiment| >= 0.5 news (0 = off)
+  sentiment_lookback_hours: 24.0
+  sentiment_half_life_hours: 6.0  # headline weight halves every 6h of age
+  blackout_pre_hours: 12.0    # no new entries 12h before a high-impact event
+  blackout_post_hours: 2.0    # ... and 2h after it
+  min_impact: high            # blackout applies to events >= this (low|medium|high)
+  cache_ttl_seconds: 300      # per-asset live news API cache
+
 strategies:
   breakout:
     enabled: true
@@ -84,3 +97,4 @@ score_weights:
   quality: 0.18
   structure: 0.14
   rs: 0.10
+  news: 0.0                   # weight of the sentiment component; needs fundamentals.enabled

@@ -4,6 +4,7 @@
   breakq run       continuous live scanning loop
   breakq paper     live scanning + paper execution simulator
   breakq backtest  historical simulation with full metrics
+  breakq news      inspect fundamental/news filter state per symbol
 """
 from __future__ import annotations
 
@@ -24,6 +25,7 @@ from .backtest.reports import generate_detailed_reports
 from .config import EngineConfig, load_config
 from .data import BinanceProvider, CachedProvider, DataError, SyntheticProvider, YahooProvider
 from .engine import PaperTrader, Scanner
+from .fundamentals import FundamentalFilter, base_asset
 from .ledger.writer import LedgerWriter, NullLedgerWriter
 from .signals import REGISTRY
 from .store import SignalStore
@@ -85,6 +87,25 @@ def _apply_overrides(cfg: EngineConfig, args) -> None:
         cfg.backtest.bars = args.bars
     if getattr(args, "min_score", None) is not None:
         cfg.risk.min_score = args.min_score
+    if getattr(args, "no_fundamentals", False):
+        cfg.fundamentals.enabled = False
+
+
+def make_fundamentals(cfg: EngineConfig) -> FundamentalFilter:
+    """Build the fundamental/news filter from config (no-op when disabled)."""
+    if not cfg.fundamentals.enabled:
+        return FundamentalFilter.disabled()
+    try:
+        flt = FundamentalFilter(cfg.fundamentals)
+    except (OSError, ValueError) as exc:
+        raise SystemExit(f"fundamentals config error: {exc}") from exc
+    log.info(
+        "fundamentals filter enabled (news=%s, calendar=%s, veto=%.2f, blackout=%-.0fh/+%.0fh)",
+        cfg.fundamentals.news_provider, cfg.fundamentals.calendar_file or "none",
+        cfg.fundamentals.sentiment_veto, cfg.fundamentals.blackout_pre_hours,
+        cfg.fundamentals.blackout_post_hours,
+    )
+    return flt
 
 
 def _build_scanner(cfg: EngineConfig, with_store: bool = True,
@@ -94,7 +115,7 @@ def _build_scanner(cfg: EngineConfig, with_store: bool = True,
     store = SignalStore(cfg.paths.db_path) if with_store else None
     notifier = build_notifier(cfg.alerts, cfg.paths, console)
     return Scanner(provider, strategies, cfg, store=store, notifier=notifier,
-                   ledger=ledger)
+                   ledger=ledger, fundamentals=make_fundamentals(cfg))
 
 
 def _make_ledger(cfg: EngineConfig, mode: str):
@@ -195,7 +216,8 @@ def cmd_backtest(cfg: EngineConfig, args) -> int:
         return 1
 
     bt = Backtester(strategies, cfg, calendar=provider.calendar,
-                    ledger=_make_ledger(cfg, "backtest"))
+                    ledger=_make_ledger(cfg, "backtest"),
+                    fundamentals=make_fundamentals(cfg))
     result = bt.run(data, cfg.scan.timeframe)
     bt.ledger.close()
 
@@ -252,6 +274,49 @@ def cmd_backtest(cfg: EngineConfig, args) -> int:
     return 0
 
 
+def cmd_news(cfg: EngineConfig, args) -> int:
+    """Inspect the fundamental/news state of the configured universe."""
+    fcfg = cfg.fundamentals
+    if not fcfg.enabled:
+        console.print(
+            "[yellow]fundamentals.enabled is false in config; evaluating anyway "
+            "for inspection (signals would NOT be filtered).[/yellow]"
+        )
+        fcfg.enabled = True
+    flt = make_fundamentals(cfg)
+    now = datetime.now(timezone.utc)
+
+    table = Table(
+        title=f"Fundamental & news state - {now.strftime('%Y-%m-%d %H:%M UTC')} "
+              f"(news={fcfg.news_provider}, lookback {fcfg.sentiment_lookback_hours:.0f}h)"
+    )
+    for col in ("symbol", "asset", "headlines", "sentiment", "long ok",
+                "short ok", "blackout", "next event"):
+        table.add_column(col, justify="left")
+
+    for sym in cfg.scan.symbols:
+        asset = base_asset(sym)
+        d_long = flt.evaluate(sym, "long", now)
+        d_short = flt.evaluate(sym, "short", now)
+        sent = f"{d_long.sentiment:+.2f}" if d_long.sentiment is not None else "-"
+        if d_long.sentiment is not None:
+            color = "green" if d_long.sentiment > 0.1 else "red" if d_long.sentiment < -0.1 else "dim"
+            sent = f"[{color}]{sent}[/{color}]"
+        nxt = flt.calendar.next_event(sym, asset, now)
+        nxt_str = "-"
+        if nxt is not None:
+            hours = (nxt.ts - now).total_seconds() / 3600.0
+            nxt_str = f"{nxt.name} ({nxt.impact}) in {hours:,.0f}h"
+        table.add_row(
+            sym, asset, str(d_long.news_count), sent,
+            "[green]yes[/green]" if d_long.allowed else f"[red]no[/red] ({d_long.reason})",
+            "[green]yes[/green]" if d_short.allowed else f"[red]no[/red] ({d_short.reason})",
+            d_long.blackout_event or "-", nxt_str,
+        )
+    console.print(table)
+    return 0
+
+
 # ---------------------------------------------------------------- argparse
 def _add_common(p: argparse.ArgumentParser) -> None:
     p.add_argument("--config", help="YAML config file (see config/default.yaml)")
@@ -259,6 +324,8 @@ def _add_common(p: argparse.ArgumentParser) -> None:
     p.add_argument("--symbols", help="comma-separated symbol list")
     p.add_argument("--timeframe", help="bar interval, e.g. 15m 1h 4h 1d")
     p.add_argument("--min-score", type=float, dest="min_score")
+    p.add_argument("--no-fundamentals", action="store_true", dest="no_fundamentals",
+                   help="disable the fundamental/news filter for this run")
     p.add_argument("-v", "--verbose", action="store_true")
 
 
@@ -288,6 +355,9 @@ def main(argv: list[str] | None = None) -> int:
     p_bt.add_argument("--no-cache", action="store_true", help="bypass the data cache")
     p_bt.add_argument("--detailed", action="store_true", help="print detailed breakdown reports")
 
+    p_news = sub.add_parser("news", help="inspect fundamental/news state per symbol")
+    _add_common(p_news)
+
     args = parser.parse_args(argv)
     _setup_logging(args.verbose)
     console.print(f"[dim]{BANNER}[/dim]")
@@ -295,7 +365,8 @@ def main(argv: list[str] | None = None) -> int:
     cfg = load_config(args.config)
     _apply_overrides(cfg, args)
 
-    handlers = {"scan": cmd_scan, "run": cmd_run, "paper": cmd_paper, "backtest": cmd_backtest}
+    handlers = {"scan": cmd_scan, "run": cmd_run, "paper": cmd_paper,
+                "backtest": cmd_backtest, "news": cmd_news}
     return handlers[args.cmd](cfg, args)
 
 

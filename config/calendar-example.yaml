@@ -1,0 +1,47 @@
+# Example scheduled-event calendar for the fundamental/news filter.
+# Load via:  fundamentals.calendar_file: config/calendar-example.yaml
+#
+# Fields per event:
+#   ts      ISO-8601 UTC timestamp of the event (release/decision time)
+#   name    human-readable label (appears in veto reasons and the ledger)
+#   impact  low | medium | high  (blackout applies at >= fundamentals.min_impact)
+#   scope   "global" hits every symbol; otherwise a comma-separated list of
+#           symbols and/or base assets, e.g. "ARBUSDT" or "ARB,OP"
+#
+# Timestamps below are illustrative — maintain your own calendar from the
+# official FOMC schedule / BLS release calendar / token unlock trackers.
+
+events:
+  # --- US macro (global scope) -------------------------------------------
+  - ts: 2026-06-16T12:30:00Z
+    name: US CPI (May)
+    impact: high
+    scope: global
+    source: BLS release calendar
+  - ts: 2026-06-17T18:00:00Z
+    name: FOMC rate decision
+    impact: high
+    scope: global
+    source: federalreserve.gov
+  - ts: 2026-07-02T12:30:00Z
+    name: US nonfarm payrolls (June)
+    impact: high
+    scope: global
+    source: BLS release calendar
+  - ts: 2026-07-28T18:00:00Z
+    name: FOMC rate decision
+    impact: high
+    scope: global
+    source: federalreserve.gov
+
+  # --- asset-specific events ----------------------------------------------
+  - ts: 2026-06-20T00:00:00Z
+    name: ARB token unlock (~92M ARB)
+    impact: medium
+    scope: ARB
+    source: token unlock tracker
+  - ts: 2026-07-15T00:00:00Z
+    name: Ethereum protocol upgrade window
+    impact: medium
+    scope: ETH,ETHUSDT
+    source: ethereum.org

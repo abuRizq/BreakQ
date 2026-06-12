@@ -9,6 +9,7 @@ from datetime import datetime, timedelta, timezone
 
 from ..config import EngineConfig
 from ..data.base import DataError, DataProvider
+from ..fundamentals import FundamentalFilter
 from ..ledger.snapshot import build_signal_row
 from ..ledger.writer import NullLedgerWriter
 from ..models import Signal
@@ -25,13 +26,14 @@ MAX_STALE_BARS = 3  # reject series whose last closed bar is older than this
 
 class Scanner:
     def __init__(self, provider: DataProvider, strategies: list, cfg: EngineConfig,
-                 store=None, notifier=None, ledger=None):
+                 store=None, notifier=None, ledger=None, fundamentals=None):
         self.provider = provider
         self.strategies = strategies
         self.cfg = cfg
         self.store = store
         self.notifier = notifier
         self.ledger = ledger or NullLedgerWriter()
+        self.fundamentals = fundamentals or FundamentalFilter.disabled()
         self.last_frames: dict = {}
         self._last_emit: dict[tuple, object] = {}  # (sym, strat, dir) -> bar ts
         if cfg.scan.lookback_bars < TREND_FILTER_BARS:
@@ -101,10 +103,27 @@ class Scanner:
                     comps = strat.components(sdf, i, direction)
                     rs_val = rs_component(ranks, sym, sdf.index[i], direction)
                     comps["rs"] = rs_val
+                    decision = self.fundamentals.evaluate(sym, direction, sdf.index[i])
+                    fund_snap = decision.to_snapshot() if self.fundamentals.enabled else None
+                    if decision.component is not None:
+                        comps["news"] = decision.component
                     sig = build_signal(
                         sym, tf, strat.name, direction, sdf, i,
                         comps, cfg.risk, cfg.score_weights,
                     )
+                    if not decision.allowed:
+                        log.info("%s %s %s vetoed by fundamentals (%s)",
+                                 sym, strat.name, direction, decision.reason)
+                        # HOOK 1: Write VETOED signal row (fundamental/news veto)
+                        if cfg.ledger.include_vetoed:
+                            row = build_signal_row(
+                                sig, sdf, i, comps, cfg.score_weights,
+                                rs_val, universe_size, "VETOED",
+                                cfg.risk, veto_reason=decision.reason,
+                                fundamentals=fund_snap,
+                            )
+                            self.ledger.write(row)
+                        continue
                     if sig.score < cfg.risk.min_score:
                         log.info("%s %s %s below min score (%.0f)", sym, strat.name, direction, sig.score)
                         # HOOK 1: Write VETOED signal row
@@ -113,6 +132,7 @@ class Scanner:
                                 sig, sdf, i, comps, cfg.score_weights,
                                 rs_val, universe_size, "VETOED",
                                 cfg.risk, veto_reason="below_min_score",
+                                fundamentals=fund_snap,
                             )
                             self.ledger.write(row)
                         continue
@@ -123,6 +143,7 @@ class Scanner:
                     row = build_signal_row(
                         sig, sdf, i, comps, cfg.score_weights,
                         rs_val, universe_size, "QUALIFIED", cfg.risk,
+                        fundamentals=fund_snap,
                     )
                     self.ledger.write(row)
                     self._last_emit[(sig.symbol, sig.strategy, sig.direction)] = sig.ts

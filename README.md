@@ -82,6 +82,40 @@ depth) and `rs` (cross-sectional rank of risk-adjusted 63-bar momentum across
 the scanned universe). A weighted mean maps to a 0-100 score and an A/B/C/D
 grade; signals below `risk.min_score` (default 55) are discarded.
 
+### Fundamental & news filter
+
+An optional pre-trade gate (`fundamentals:` in the config, **off by
+default**) that evaluates every fired setup against non-price information,
+using only what was knowable at the signal bar's close — the same code path
+live and in backtests:
+
+* **Event blackouts.** A YAML calendar of scheduled events (FOMC, CPI,
+  token unlocks, network upgrades — see `config/calendar-example.yaml`)
+  vetoes new entries inside a configurable window (default 12h before to 2h
+  after any high-impact event in scope). Scheduled timestamps are published
+  ex-ante, so blocking *before* the event is causal, not lookahead.
+* **Sentiment veto.** Recent headlines (default lookback 24h, recency-decayed
+  with a 6h half-life) are scored by a deterministic financial-domain
+  lexicon (hack/lawsuit/depeg/ban vs. approval/adoption/inflows, with
+  negation handling). Longs fighting sentiment <= -0.5 and shorts fighting
+  >= +0.5 are vetoed (`sentiment_conflict`).
+* **Soft `news` score component.** Direction-aligned sentiment maps to a
+  [0,1] component that joins the composite score under the `news` weight
+  (0.0 by default, so scores are unchanged until you opt in). No relevant
+  news contributes nothing — silence is never a penalty.
+
+News sources are pluggable: `cryptocompare` (live public API, no key,
+TTL-cached, fail-open on errors), `file` (timestamped JSONL — deterministic
+backtests), or `none` (calendar-only). Vetoes land in the analytical ledger
+as `VETOED` rows with reasons (`news_blackout:<event>`, `sentiment_conflict`)
+plus a `features.fundamentals` snapshot (sentiment, headline count, blackout
+state) on every signal row. Inspect the current state any time:
+
+```powershell
+breakq news                       # per-symbol sentiment / blackout table
+breakq scan --no-fundamentals     # bypass the filter for one run
+```
+
 ### Risk model
 
 Stop = entry -/+ `stop_atr_mult` x ATR(14) (default 2.0). Targets at 1R / 2R /
@@ -121,13 +155,14 @@ approximation of the next open).
 
 ```
 breakq/
-  cli.py               command-line interface (scan | run | paper | backtest)
+  cli.py               command-line interface (scan | run | paper | backtest | news)
   config.py            typed config + YAML overrides (config/default.yaml)
   models.py            Signal / Position / Trade dataclasses
   timeframes.py        interval math + annualization
   indicators/ta.py     vectorized TA library (causal by construction)
   data/                binance | yahoo | synthetic providers + CSV cache
   signals/             features, 3 strategies, composite scoring, RS ranking
+  fundamentals/        news sentiment + event-calendar filter (optional gate)
   risk/sizing.py       ATR levels + fixed-fractional sizing
   execution/           portfolio accounting + bar-fill simulator
   backtest/            event-driven portfolio backtester + metrics

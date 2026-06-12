@@ -99,12 +99,23 @@ class CrossSectionalSnapshot(TypedDict):
     universe_size: int
 
 
+class FundamentalsSnapshot(TypedDict):
+    """News/event state at signal time — causal: only headlines published at
+    or before the bar close and ex-ante scheduled events contribute."""
+    sentiment: Optional[float]      # aggregate sentiment in [-1, 1]
+    news_count: int                 # relevant headlines in the lookback
+    blackout_event: Optional[str]   # active blackout event name, if any
+    hours_to_event: Optional[float] # signed hours until that event
+    component: Optional[float]      # direction-aligned [0, 1] "news" component
+
+
 class FeaturesVector(TypedDict):
     price: PriceSnapshot
     volatility: VolatilitySnapshot
     momentum_trend: MomentumTrendSnapshot
     cross_sectional: CrossSectionalSnapshot
     strategy_features: Optional[dict]
+    fundamentals: Optional[FundamentalsSnapshot]
 
 
 class ScoringComponents(TypedDict):
