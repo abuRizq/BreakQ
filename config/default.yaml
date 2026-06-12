@@ -45,6 +45,14 @@ alerts:
   jsonl: true
   webhook_url: ""             # optional: Discord/Slack-style JSON webhook
 
+ledger:
+  enabled: true
+  path_template: "output/ledger/{mode}_{date}.jsonl"
+  buffer_size: 100
+  include_vetoed: true        # log signals that scored below min_score
+  include_stale: false        # log signals with invalid ATR / warmup
+  compress_on_close: false    # gzip the ledger file when closing
+
 strategies:
   breakout:
     enabled: true

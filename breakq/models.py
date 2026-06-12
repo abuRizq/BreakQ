@@ -38,6 +38,7 @@ class Signal:
     score: float
     grade: str
     components: dict = field(default_factory=dict)
+    signal_id: str = ""
 
     @property
     def sign(self) -> int:
@@ -61,6 +62,7 @@ class Signal:
             "score": round(self.score, 2),
             "grade": self.grade,
             "components": {k: round(float(v), 4) for k, v in self.components.items()},
+            "signal_id": self.signal_id,
         }
 
 
@@ -94,6 +96,8 @@ class Position:
     realized_gross: float = 0.0
     last_managed_ts: datetime | None = None
     exits: list = field(default_factory=list)
+    signal_id: str = ""
+    _trailing_emitted: bool = False  # internal: track if TRAILING update was written
 
     @property
     def sign(self) -> int:
@@ -122,6 +126,7 @@ class Position:
             "fees_paid": self.fees_paid,
             "realized_gross": self.realized_gross,
             "last_managed_ts": _iso(self.last_managed_ts) if self.last_managed_ts else None,
+            "signal_id": self.signal_id,
         }
 
     @classmethod
@@ -146,6 +151,7 @@ class Position:
             fees_paid=float(d.get("fees_paid", 0.0)),
             realized_gross=float(d.get("realized_gross", 0.0)),
             last_managed_ts=pd.Timestamp(d["last_managed_ts"]) if d.get("last_managed_ts") else None,
+            signal_id=d.get("signal_id", ""),
         )
 
 

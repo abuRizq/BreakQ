@@ -9,6 +9,8 @@ from datetime import datetime, timedelta, timezone
 
 from ..config import EngineConfig
 from ..data.base import DataError, DataProvider
+from ..ledger.snapshot import build_signal_row
+from ..ledger.writer import NullLedgerWriter
 from ..models import Signal
 from ..signals import build_signal, enrich, rs_rank
 from ..signals.scoring import rs_component
@@ -23,12 +25,13 @@ MAX_STALE_BARS = 3  # reject series whose last closed bar is older than this
 
 class Scanner:
     def __init__(self, provider: DataProvider, strategies: list, cfg: EngineConfig,
-                 store=None, notifier=None):
+                 store=None, notifier=None, ledger=None):
         self.provider = provider
         self.strategies = strategies
         self.cfg = cfg
         self.store = store
         self.notifier = notifier
+        self.ledger = ledger or NullLedgerWriter()
         self.last_frames: dict = {}
         self._last_emit: dict[tuple, object] = {}  # (sym, strat, dir) -> bar ts
         if cfg.scan.lookback_bars < TREND_FILTER_BARS:
@@ -77,6 +80,7 @@ class Scanner:
             return []
 
         ranks = rs_rank(frames)
+        universe_size = len(frames)
         out: list[Signal] = []
         for sym, fdf in frames.items():
             for strat in self.strategies:
@@ -95,23 +99,39 @@ class Scanner:
                     if direction == "short" and not cfg.risk.allow_short:
                         continue
                     comps = strat.components(sdf, i, direction)
-                    comps["rs"] = rs_component(ranks, sym, sdf.index[i], direction)
+                    rs_val = rs_component(ranks, sym, sdf.index[i], direction)
+                    comps["rs"] = rs_val
                     sig = build_signal(
                         sym, tf, strat.name, direction, sdf, i,
                         comps, cfg.risk, cfg.score_weights,
                     )
                     if sig.score < cfg.risk.min_score:
                         log.info("%s %s %s below min score (%.0f)", sym, strat.name, direction, sig.score)
+                        # HOOK 1: Write VETOED signal row
+                        if cfg.ledger.include_vetoed:
+                            row = build_signal_row(
+                                sig, sdf, i, comps, cfg.score_weights,
+                                rs_val, universe_size, "VETOED",
+                                cfg.risk, veto_reason="below_min_score",
+                            )
+                            self.ledger.write(row)
                         continue
                     if self._in_cooldown(sig):
                         log.info("%s %s %s suppressed by cooldown", sym, strat.name, direction)
                         continue
+                    # HOOK 1: Write QUALIFIED signal row
+                    row = build_signal_row(
+                        sig, sdf, i, comps, cfg.score_weights,
+                        rs_val, universe_size, "QUALIFIED", cfg.risk,
+                    )
+                    self.ledger.write(row)
                     self._last_emit[(sig.symbol, sig.strategy, sig.direction)] = sig.ts
                     if self.store is not None:
                         self.store.insert_signal(sig)
                     if self.notifier is not None:
                         self.notifier.notify(sig)
                     out.append(sig)
+        self.ledger.flush()
         return out
 
     def run_loop(self, poll_seconds: int | None = None, once: bool = False) -> None:

@@ -86,6 +86,16 @@ class AlertsConfig:
 
 
 @dataclass
+class LedgerConfig:
+    enabled: bool = True
+    path_template: str = "output/ledger/{mode}_{date}.jsonl"
+    buffer_size: int = 100
+    include_vetoed: bool = True     # log vetoed signals (score < min_score)
+    include_stale: bool = False     # log stale signals (ATR invalid / warmup)
+    compress_on_close: bool = False # gzip the file when the writer closes
+
+
+@dataclass
 class EngineConfig:
     risk: RiskConfig = field(default_factory=RiskConfig)
     execution: ExecutionConfig = field(default_factory=ExecutionConfig)
@@ -93,6 +103,7 @@ class EngineConfig:
     backtest: BacktestConfig = field(default_factory=BacktestConfig)
     paths: PathsConfig = field(default_factory=PathsConfig)
     alerts: AlertsConfig = field(default_factory=AlertsConfig)
+    ledger: LedgerConfig = field(default_factory=LedgerConfig)
     strategies: dict = field(default_factory=lambda: {k: dict(v) for k, v in DEFAULT_STRATEGIES.items()})
     score_weights: dict = field(default_factory=lambda: dict(DEFAULT_SCORE_WEIGHTS))
 

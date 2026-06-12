@@ -24,6 +24,7 @@ from .backtest.reports import generate_detailed_reports
 from .config import EngineConfig, load_config
 from .data import BinanceProvider, CachedProvider, DataError, SyntheticProvider, YahooProvider
 from .engine import PaperTrader, Scanner
+from .ledger.writer import LedgerWriter, NullLedgerWriter
 from .signals import REGISTRY
 from .store import SignalStore
 
@@ -86,17 +87,33 @@ def _apply_overrides(cfg: EngineConfig, args) -> None:
         cfg.risk.min_score = args.min_score
 
 
-def _build_scanner(cfg: EngineConfig, with_store: bool = True) -> Scanner:
+def _build_scanner(cfg: EngineConfig, with_store: bool = True,
+                   ledger=None) -> Scanner:
     provider = make_provider(cfg.scan.provider, cfg)
     strategies = build_strategies(cfg)
     store = SignalStore(cfg.paths.db_path) if with_store else None
     notifier = build_notifier(cfg.alerts, cfg.paths, console)
-    return Scanner(provider, strategies, cfg, store=store, notifier=notifier)
+    return Scanner(provider, strategies, cfg, store=store, notifier=notifier,
+                   ledger=ledger)
+
+
+def _make_ledger(cfg: EngineConfig, mode: str):
+    """Create a LedgerWriter (or NullLedgerWriter if disabled) from config."""
+    if not cfg.ledger.enabled:
+        return NullLedgerWriter()
+    stamp = datetime.now(timezone.utc).strftime("%Y%m%d")
+    path = cfg.ledger.path_template.format(mode=mode, date=stamp)
+    return LedgerWriter(
+        path=path,
+        buffer_size=cfg.ledger.buffer_size,
+        compress_on_close=cfg.ledger.compress_on_close,
+    )
 
 
 # ---------------------------------------------------------------- commands
 def cmd_scan(cfg: EngineConfig, args) -> int:
-    scanner = _build_scanner(cfg)
+    ledger = _make_ledger(cfg, "scan")
+    scanner = _build_scanner(cfg, ledger=ledger)
     sigs = scanner.scan_once()
     if not sigs:
         console.print(
@@ -105,11 +122,13 @@ def cmd_scan(cfg: EngineConfig, args) -> int:
         )
     else:
         console.print(f"[bold]{len(sigs)} qualifying setup(s).[/bold]")
+    ledger.close()
     return 0
 
 
 def cmd_run(cfg: EngineConfig, args) -> int:
-    scanner = _build_scanner(cfg)
+    ledger = _make_ledger(cfg, "scan")
+    scanner = _build_scanner(cfg, ledger=ledger)
     console.print(
         f"Scanning {len(cfg.scan.symbols)} symbols on {cfg.scan.timeframe} "
         f"every {args.poll or cfg.scan.poll_seconds}s. Ctrl+C to stop."
@@ -118,14 +137,18 @@ def cmd_run(cfg: EngineConfig, args) -> int:
         scanner.run_loop(poll_seconds=args.poll, once=args.once)
     except KeyboardInterrupt:
         console.print("\n[dim]stopped.[/dim]")
+    finally:
+        ledger.close()
     return 0
 
 
 def cmd_paper(cfg: EngineConfig, args) -> int:
-    scanner = _build_scanner(cfg)
+    ledger = _make_ledger(cfg, "paper")
+    scanner = _build_scanner(cfg, ledger=ledger)
     trader = PaperTrader(
         scanner, cfg, store=scanner.store,
         initial_equity=args.equity, console=console,
+        ledger=ledger,
     )
     console.print(
         f"Paper trading {len(cfg.scan.symbols)} symbols on {cfg.scan.timeframe}; "
@@ -135,6 +158,8 @@ def cmd_paper(cfg: EngineConfig, args) -> int:
         trader.run(poll_seconds=args.poll, once=args.once)
     except KeyboardInterrupt:
         console.print("\n[dim]stopped (positions persisted).[/dim]")
+    finally:
+        ledger.close()
     return 0
 
 
@@ -169,8 +194,10 @@ def cmd_backtest(cfg: EngineConfig, args) -> int:
         console.print("[red]no data available for any symbol[/red]")
         return 1
 
-    bt = Backtester(strategies, cfg, calendar=provider.calendar)
+    bt = Backtester(strategies, cfg, calendar=provider.calendar,
+                    ledger=_make_ledger(cfg, "backtest"))
     result = bt.run(data, cfg.scan.timeframe)
+    bt.ledger.close()
 
     m = result.metrics
     table = Table(title=f"Backtest - {len(data)} symbols, {cfg.scan.timeframe}, "

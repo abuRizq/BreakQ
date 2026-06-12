@@ -16,6 +16,14 @@ from rich.table import Table
 
 from ..config import EngineConfig
 from ..execution import BarView, ExecutionSimulator, Portfolio
+from ..ledger.snapshot import (
+    build_blocked_update,
+    build_filled_update,
+    build_terminal_update,
+    build_tp1_update,
+    build_trailing_update,
+)
+from ..ledger.writer import NullLedgerWriter
 from ..timeframes import tf_seconds
 from .scanner import Scanner
 
@@ -24,11 +32,13 @@ log = logging.getLogger(__name__)
 
 class PaperTrader:
     def __init__(self, scanner: Scanner, cfg: EngineConfig, store=None,
-                 initial_equity: float | None = None, console: Console | None = None):
+                 initial_equity: float | None = None, console: Console | None = None,
+                 ledger=None):
         self.scanner = scanner
         self.cfg = cfg
         self.store = store
         self.console = console or Console()
+        self.ledger = ledger or NullLedgerWriter()
         self.sim = ExecutionSimulator(cfg.execution, cfg.risk)
         cash = initial_equity if initial_equity is not None else cfg.backtest.initial_equity
         self.portfolio = Portfolio(cash, tf_seconds(cfg.scan.timeframe))
@@ -65,8 +75,24 @@ class PaperTrader:
                     low=float(row["low"]), close=float(row["close"]),
                     volume=float(row["volume"]), atr=float(row["atr"]),
                 )
+                old_tp1 = pos.tp1_done
+                old_stop = pos.stop
                 trades = self.sim.manage_bar(self.portfolio, pos, bar)
+                # HOOK 3: TP1_HIT detection
+                if pos.tp1_done and not old_tp1 and pos.signal_id:
+                    self.ledger.write(build_tp1_update(pos.signal_id, bar.ts))
+                # HOOK 3: TRAILING detection (first ratchet only)
+                if (pos.stop != old_stop and pos.tp1_done
+                        and pos.signal_id and not pos._trailing_emitted
+                        and sym in self.portfolio.positions):
+                    pos._trailing_emitted = True
+                    self.ledger.write(build_trailing_update(pos.signal_id, bar.ts))
+                # HOOK 4: Terminal exit
                 for trade in trades:
+                    if pos.signal_id:
+                        self.ledger.write(build_terminal_update(
+                            pos.signal_id, pos, trade,
+                        ))
                     if self.store is not None:
                         self.store.insert_trade(trade)
                     self.console.print(
@@ -80,20 +106,43 @@ class PaperTrader:
         # 2) open positions from fresh signals
         for sig in sorted(signals, key=lambda s: -s.score):
             if sig.symbol in self.portfolio.positions:
+                # HOOK 2: BLOCKED_DUPLICATE
+                self.ledger.write(build_blocked_update(
+                    sig.signal_id, "BLOCKED_DUPLICATE",
+                    "symbol_in_positions", sig.ts,
+                ))
                 continue
             if len(self.portfolio.positions) >= self.cfg.risk.max_open_positions:
+                # HOOK 2: BLOCKED_LIMIT
+                self.ledger.write(build_blocked_update(
+                    sig.signal_id, "BLOCKED_LIMIT",
+                    "max_open_positions_reached", sig.ts,
+                ))
                 break
             ref = last_price.get(sig.symbol, sig.entry)
             equity = self.portfolio.equity(last_price)
             pos = self.sim.open_from_signal(self.portfolio, sig, ref, sig.ts, equity)
             if pos is not None:
+                pos.signal_id = sig.signal_id
                 pos.last_managed_ts = frames[sig.symbol].index[-1]
+                # HOOK 3: FILLED
+                self.ledger.write(build_filled_update(
+                    sig.signal_id, pos, pos.entry_price,
+                    equity, self.cfg.execution, sig.ts,
+                ))
                 self.console.print(
                     f"[bold]OPEN[/bold] {pos.direction} {pos.symbol} qty {pos.qty:,.6g} "
                     f"@ {pos.entry_price:,.6g} stop {pos.stop:,.6g} "
                     f"({sig.strategy}, score {sig.score:.0f})"
                 )
+            else:
+                # HOOK 2: BLOCKED_SIZING
+                self.ledger.write(build_blocked_update(
+                    sig.signal_id, "BLOCKED_SIZING",
+                    "position_size_zero_or_gap", sig.ts,
+                ))
 
+        self.ledger.flush()
         self._persist()
         self._print_status(last_price)
 

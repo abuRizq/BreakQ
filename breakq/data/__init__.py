@@ -100,23 +100,25 @@ class YahooProvider(DataProvider):
 class SyntheticProvider(DataProvider):
     """Provider that generates synthetic price data for testing."""
 
-    def __init__(self):
+    def __init__(self, seed: int | None = None):
         self.calendar = "24/7"
+        self.seed = seed
 
     def fetch_ohlcv(self, symbol: str, timeframe: str, limit: int) -> pd.DataFrame:
         import numpy as np
+        rng = np.random.default_rng(self.seed)
         now = pd.Timestamp.now(tz="UTC")
         idx = pd.date_range(end=now, periods=limit, freq="4h")
         df = pd.DataFrame(index=idx, columns=["open", "high", "low", "close", "volume"])
         
-        steps = np.random.randn(limit) * 0.01
+        steps = rng.standard_normal(limit) * 0.01
         prices = 100.0 * np.exp(np.cumsum(steps))
         
         df["close"] = prices
         df["open"] = df["close"].shift(1).fillna(100.0)
-        df["high"] = df[["open", "close"]].max(axis=1) * (1 + np.abs(np.random.randn(limit)) * 0.005)
-        df["low"] = df[["open", "close"]].min(axis=1) * (1 - np.abs(np.random.randn(limit)) * 0.005)
-        df["volume"] = np.random.lognormal(10, 1, limit)
+        df["high"] = df[["open", "close"]].max(axis=1) * (1 + np.abs(rng.standard_normal(limit)) * 0.005)
+        df["low"] = df[["open", "close"]].min(axis=1) * (1 - np.abs(rng.standard_normal(limit)) * 0.005)
+        df["volume"] = rng.lognormal(10, 1, limit)
         
         return df
 

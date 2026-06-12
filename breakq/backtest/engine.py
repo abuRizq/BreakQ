@@ -19,6 +19,15 @@ import pandas as pd
 
 from ..config import EngineConfig
 from ..execution import BarView, ExecutionSimulator, Portfolio
+from ..ledger.snapshot import (
+    build_blocked_update,
+    build_filled_update,
+    build_signal_row,
+    build_terminal_update,
+    build_tp1_update,
+    build_trailing_update,
+)
+from ..ledger.writer import NullLedgerWriter
 from ..models import Signal, Trade
 from ..signals import build_signal, enrich, rs_rank
 from ..signals.scoring import rs_component
@@ -58,10 +67,12 @@ class _SymbolData:
 
 
 class Backtester:
-    def __init__(self, strategies: list, cfg: EngineConfig, calendar: str = "crypto"):
+    def __init__(self, strategies: list, cfg: EngineConfig, calendar: str = "crypto",
+                 ledger=None):
         self.strategies = strategies
         self.cfg = cfg
         self.calendar = calendar
+        self.ledger = ledger or NullLedgerWriter()
         self.sim = ExecutionSimulator(cfg.execution, cfg.risk)
 
     def _collect_signals(self, frames: dict[str, pd.DataFrame],
@@ -70,6 +81,7 @@ class Backtester:
         warmup = int(cfg.backtest.warmup_bars)
         events: dict = {}
         total = 0
+        universe_size = len(frames)
         for sym, fdf in frames.items():
             atr_arr = fdf["atr"].to_numpy(dtype=float)
             for strat in self.strategies:
@@ -84,13 +96,28 @@ class Backtester:
                         if not (math.isfinite(atr_arr[i]) and atr_arr[i] > 0):
                             continue
                         comps = strat.components(fdf, i, direction)
-                        comps["rs"] = rs_component(ranks, sym, fdf.index[i], direction)
+                        rs_val = rs_component(ranks, sym, fdf.index[i], direction)
+                        comps["rs"] = rs_val
                         sig = build_signal(
                             sym, timeframe, strat.name, direction, fdf, i,
                             comps, cfg.risk, cfg.score_weights,
                         )
                         if sig.score < cfg.risk.min_score:
+                            # HOOK 1: Write VETOED signal row
+                            if cfg.ledger.include_vetoed:
+                                row = build_signal_row(
+                                    sig, fdf, i, comps, cfg.score_weights,
+                                    rs_val, universe_size, "VETOED",
+                                    cfg.risk, veto_reason="below_min_score",
+                                )
+                                self.ledger.write(row)
                             continue
+                        # HOOK 1: Write QUALIFIED signal row
+                        row = build_signal_row(
+                            sig, fdf, i, comps, cfg.score_weights,
+                            rs_val, universe_size, "QUALIFIED", cfg.risk,
+                        )
+                        self.ledger.write(row)
                         events.setdefault(fdf.index[i], []).append(sig)
                         total += 1
         return events, total
@@ -121,22 +148,68 @@ class Backtester:
                     sig = pending.pop(sym)
                     if sym not in portfolio.positions and len(portfolio.positions) < cfg.risk.max_open_positions:
                         equity_now = portfolio.equity(last_price)
-                        if self.sim.open_from_signal(portfolio, sig, bar.open, ts, equity_now) is None:
+                        pos = self.sim.open_from_signal(portfolio, sig, bar.open, ts, equity_now)
+                        if pos is None:
+                            # HOOK 2: BLOCKED_SIZING
+                            self.ledger.write(build_blocked_update(
+                                sig.signal_id, "BLOCKED_SIZING",
+                                "position_size_zero_or_gap", ts,
+                            ))
                             dropped += 1
+                        else:
+                            # HOOK 3: FILLED
+                            pos.signal_id = sig.signal_id
+                            self.ledger.write(build_filled_update(
+                                sig.signal_id, pos, bar.open * (1.0 + sig.sign * self.sim.slip),
+                                equity_now, cfg.execution, ts,
+                            ))
                     else:
+                        # HOOK 2: BLOCKED_DUPLICATE (position already open)
+                        reason = "symbol_in_positions" if sym in portfolio.positions else "max_positions_reached"
+                        state = "BLOCKED_DUPLICATE" if sym in portfolio.positions else "BLOCKED_LIMIT"
+                        self.ledger.write(build_blocked_update(
+                            sig.signal_id, state, reason, ts,
+                        ))
                         dropped += 1
                 pos = portfolio.positions.get(sym)
                 if pos is not None:
-                    self.sim.manage_bar(portfolio, pos, bar)
+                    old_tp1 = pos.tp1_done
+                    old_stop = pos.stop
+                    trades = self.sim.manage_bar(portfolio, pos, bar)
+                    # HOOK 3: TP1_HIT detection
+                    if pos.tp1_done and not old_tp1 and pos.signal_id:
+                        self.ledger.write(build_tp1_update(pos.signal_id, bar.ts))
+                    # HOOK 3: TRAILING detection (first ratchet only)
+                    if (pos.stop != old_stop and pos.tp1_done
+                            and pos.signal_id and not pos._trailing_emitted
+                            and sym in portfolio.positions):
+                        pos._trailing_emitted = True
+                        self.ledger.write(build_trailing_update(pos.signal_id, bar.ts))
+                    # HOOK 4: Terminal exit
+                    for trade in trades:
+                        if pos.signal_id:
+                            self.ledger.write(build_terminal_update(
+                                pos.signal_id, pos, trade,
+                            ))
                 last_price[sym] = bar.close
 
             eq_vals.append(portfolio.equity(last_price))
 
             for sig in sorted(events.get(ts, []), key=lambda s: -s.score):
                 if sig.symbol in portfolio.positions or sig.symbol in pending:
+                    # HOOK 2: BLOCKED_DUPLICATE
+                    self.ledger.write(build_blocked_update(
+                        sig.signal_id, "BLOCKED_DUPLICATE",
+                        "symbol_in_positions_or_pending", ts,
+                    ))
                     dropped += 1
                     continue
                 if len(portfolio.positions) + len(pending) >= cfg.risk.max_open_positions:
+                    # HOOK 2: BLOCKED_LIMIT
+                    self.ledger.write(build_blocked_update(
+                        sig.signal_id, "BLOCKED_LIMIT",
+                        "max_open_positions_reached", ts,
+                    ))
                     dropped += 1
                     continue
                 pending[sig.symbol] = sig
@@ -146,8 +219,12 @@ class Backtester:
             last_ts = timeline[-1]
             for sym, pos in list(portfolio.positions.items()):
                 px = last_price.get(sym, pos.entry_price) * (1.0 - pos.sign * self.sim.slip)
-                portfolio.close_partial(pos, pos.qty, px, self.sim.fee(pos.qty * px), last_ts, "end_of_data")
+                trade = portfolio.close_partial(pos, pos.qty, px, self.sim.fee(pos.qty * px), last_ts, "end_of_data")
+                if trade and pos.signal_id:
+                    self.ledger.write(build_terminal_update(pos.signal_id, pos, trade))
             eq_vals[-1] = portfolio.equity(last_price)
+
+        self.ledger.flush()
 
         equity = pd.Series(eq_vals, index=pd.DatetimeIndex(timeline), name="equity")
         metrics = compute_metrics(equity, portfolio.trades, bars_per_year(timeframe, self.calendar))

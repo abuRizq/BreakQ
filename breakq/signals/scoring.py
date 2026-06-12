@@ -7,6 +7,7 @@ import numpy as np
 import pandas as pd
 
 from ..config import DEFAULT_SCORE_WEIGHTS, RiskConfig
+from ..ledger.snapshot import generate_signal_id
 from ..models import Signal
 from ..risk import make_levels
 from .base import clip01
@@ -90,4 +91,5 @@ def build_signal(
         score=score,
         grade=grade(score),
         components=dict(components),
+        signal_id=generate_signal_id(),
     )
