@@ -20,6 +20,10 @@ class DonchianBreakout(Strategy):
         "vol_z_min": 0.8,
         "adx_min": 18,
         "use_trend_filter": True,
+        # tighter pre-breakout channels store more energy and break more
+        # cleanly; reject setups whose Donchian width exceeds this many ATRs
+        # (large value = effectively off, preserving legacy behaviour).
+        "max_width_atr": 99.0,
     }
 
     def compute(self, fdf: pd.DataFrame) -> tuple[pd.Series, pd.Series, pd.DataFrame]:
@@ -34,14 +38,16 @@ class DonchianBreakout(Strategy):
         adx = fdf["adx"]
         adx_ok = (adx >= p["adx_min"]) | ((adx >= p["adx_min"] - 5) & (adx.diff(3) > 0))
         vol_ok = fdf["vol_z"] >= p["vol_z_min"]
+        atr_s = fdf["atr"]
+        width_ok = ((hi - lo) / atr_s.where(atr_s > 0)) <= float(p["max_width_atr"])
         if p["use_trend_filter"]:
             trend_l = c > fdf["ema_trend"]
             trend_s = c < fdf["ema_trend"]
         else:
             trend_l = trend_s = pd.Series(True, index=fdf.index)
 
-        long_mask = self._fresh(c > hi) & adx_ok & vol_ok & trend_l
-        short_mask = self._fresh(c < lo) & adx_ok & vol_ok & trend_s
+        long_mask = self._fresh(c > hi) & adx_ok & vol_ok & width_ok & trend_l
+        short_mask = self._fresh(c < lo) & adx_ok & vol_ok & width_ok & trend_s
         return long_mask, short_mask, fdf
 
     def components(self, fdf: pd.DataFrame, i: int, direction: str) -> dict:

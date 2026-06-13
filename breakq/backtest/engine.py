@@ -87,6 +87,8 @@ class Backtester:
         for sym, fdf in frames.items():
             atr_arr = fdf["atr"].to_numpy(dtype=float)
             for strat in self.strategies:
+                if sym in getattr(strat, "exclude_symbols", set()):
+                    continue
                 long_mask, short_mask, fdf = strat.compute(fdf)
                 for direction, mask in (("long", long_mask), ("short", short_mask)):
                     if direction == "short" and not cfg.risk.allow_short:

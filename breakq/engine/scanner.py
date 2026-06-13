@@ -86,6 +86,8 @@ class Scanner:
         out: list[Signal] = []
         for sym, fdf in frames.items():
             for strat in self.strategies:
+                if sym in getattr(strat, "exclude_symbols", set()):
+                    continue
                 try:
                     long_mask, short_mask, sdf = strat.compute(fdf)
                 except Exception:  # noqa: BLE001 - one bad strategy must not kill the scan

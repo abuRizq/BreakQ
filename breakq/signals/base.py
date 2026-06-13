@@ -49,7 +49,8 @@ class Strategy(ABC):
     DEFAULTS: dict = {}
 
     def __init__(self, params: dict | None = None):
-        merged = {**self.DEFAULTS, **{k: v for k, v in (params or {}).items() if k != "enabled"}}
+        self.exclude_symbols = set((params or {}).get("exclude_symbols", []))
+        merged = {**self.DEFAULTS, **{k: v for k, v in (params or {}).items() if k not in ("enabled", "exclude_symbols")}}
         unknown = set(merged) - set(self.DEFAULTS)
         if unknown:
             raise ValueError(f"{self.name}: unknown params {sorted(unknown)}")

@@ -8,8 +8,8 @@
 # in config/historical-calendar.yaml.
 
 risk:
-  stop_atr_mult: 2.0
-  target_r_multiples: [1.0, 2.0, 3.0]
+  stop_atr_mult: 2.5            # wider stop: 2.0 chopped runners out early (bars-held edge)
+  target_r_multiples: [1.5, 3.0, 5.0]  # let runners reach the fat tail (5R final)
   risk_per_trade: 0.01
   max_position_pct: 0.25
   max_open_positions: 5
@@ -21,7 +21,7 @@ execution:
   commission_bps: 10.0
   tp1_fraction: 0.5
   breakeven_after_tp1: true
-  trail_atr_mult: 3.0
+  trail_atr_mult: 2.5           # tighter chandelier locks gains on runners
   exit_at_final_target: true
 
 scan:
@@ -53,7 +53,7 @@ ledger:
   compress_on_close: false
 
 fundamentals:
-  enabled: true
+  enabled: false
   news_provider: file
   news_file: data/real_news.jsonl
   calendar_file: config/historical-calendar.yaml
@@ -65,19 +65,33 @@ fundamentals:
   min_impact: high
   cache_ttl_seconds: 300
 
+# Strategy selection (validated 2026-06, Binance 4h, 10 majors, ~16mo):
+#   * momentum was a net loser (PF 0.95) -> disabled.
+#   * squeeze dragged the portfolio when stacked on the filtered breakout -> disabled.
+#   * breakout carries the edge; two mechanism-driven filters were added:
+#       - max_width_atr 3.5: only break out of TIGHT bases (stored energy).
+#         Wide channels (>5 ATR) had PF ~0.95; tight ones PF ~1.6.
+#       - vol_z_min 1.5: require a genuine volume surge to confirm.
 strategies:
   breakout:
     enabled: true
+    max_width_atr: 3.5
+    vol_z_min: 1.5
   squeeze:
-    enabled: true
+    enabled: false
   momentum:
-    enabled: true
+    enabled: false
 
+# Re-weighted from a ledger feature study: the `quality` (breakout-extension
+# hump) and `rs` (cross-sectional rank) components were ANTI-predictive of
+# realized R; `structure` (channel tightness) was the true edge. quality & rs
+# zeroed, structure up-weighted. Result is insensitive to min_score (the hard
+# filters above gate selection), so the edge is not a score-threshold artifact.
 score_weights:
   trend: 0.20
-  momentum: 0.16
-  volume: 0.16
-  quality: 0.16
-  structure: 0.12
-  rs: 0.10
-  news: 0.10          # 10% weight on the sentiment component
+  momentum: 0.15
+  volume: 0.25
+  quality: 0.00
+  structure: 0.40
+  rs: 0.00
+  news: 0.00

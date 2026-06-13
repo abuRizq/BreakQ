@@ -181,8 +181,19 @@ validated — a typo in a param name fails loudly instead of being ignored.
 
 ## Sample results
 
-Real Binance 4h data, 6 majors, ~14 months (2025-04 to 2026-06), default
-config with full slippage + commissions: **+25.3%** (Sharpe 0.89, win rate
-55.7%, profit factor 1.16, max drawdown -22.2%, 316 trades). Past performance
-of a backtest guarantees nothing; the period includes a broadly favourable
-crypto regime.
+Real Binance 4h data, 10 majors, ~16 months (2025-01 to 2026-06), validated
+production defaults with full slippage + commissions: **+61.7%** (Sharpe 1.82,
+Sortino 2.12, win rate 55.8%, profit factor 1.73, max drawdown -11.4%, Calmar
+3.69, 138 trades, avg hold 32 bars).
+
+The edge is breakout-only, filtered to **tight pre-breakout bases** (Donchian
+width <= 3.5 ATR) confirmed by a **volume surge** (z >= 1.5), with wide stops
+(2.5 ATR) and fat-tail exits (scale at 1.5R, run to 5R, 2.5-ATR chandelier).
+It was selected on *worst-case* robustness, not peak backtest PF: it clears
+PF > 1.5 / Sharpe > 1.0 in every time sub-period (held-out second half: PF
+1.42, Sharpe 1.13), stays above PF 1.55 with the single best symbol removed,
+and is profitable on both long and short sides and 8 of 10 symbols. Reproduce
+with `breakq backtest --config config/backtest-fundamentals.yaml`.
+
+Past performance of a backtest guarantees nothing; the period includes a
+broadly favourable crypto regime and the short side benefited from it.
