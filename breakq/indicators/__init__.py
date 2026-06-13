@@ -2,7 +2,9 @@ from .ta import (
     adx_di,
     atr,
     bollinger,
+    choppiness_index,
     donchian,
+    efficiency_ratio,
     ema,
     keltner,
     linreg_endpoint,
@@ -17,7 +19,8 @@ from .ta import (
 )
 
 __all__ = [
-    "adx_di", "atr", "bollinger", "donchian", "ema", "keltner",
-    "linreg_endpoint", "percentile_rank", "roc", "rsi", "sma",
-    "streak_true", "true_range", "wilder_smooth", "zscore",
+    "adx_di", "atr", "bollinger", "choppiness_index", "donchian",
+    "efficiency_ratio", "ema", "keltner", "linreg_endpoint",
+    "percentile_rank", "roc", "rsi", "sma", "streak_true",
+    "true_range", "wilder_smooth", "zscore",
 ]

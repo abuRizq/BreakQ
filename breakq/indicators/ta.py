@@ -120,6 +120,25 @@ def percentile_rank(series: pd.Series, n: int = 100) -> pd.Series:
     return pd.Series(out, index=series.index)
 
 
+def efficiency_ratio(close: pd.Series, n: int = 20) -> pd.Series:
+    """Kaufman Efficiency Ratio over the trailing n bars: net directional move
+    divided by the total path length. 1.0 = a perfectly straight (trending)
+    move, ~0 = pure chop. Strictly causal (uses closes up to bar i)."""
+    change = (close - close.shift(n)).abs()
+    path = close.diff().abs().rolling(n, min_periods=n).sum()
+    return change / path.where(path > 0)
+
+
+def choppiness_index(high: pd.Series, low: pd.Series, close: pd.Series,
+                     n: int = 14) -> pd.Series:
+    """Choppiness Index over n bars in [0, 100]: high (~>=61.8) = sideways /
+    consolidating, low (~<=38.2) = a directional trend. Causal."""
+    tr_sum = true_range(high, low, close).rolling(n, min_periods=n).sum()
+    rng = high.rolling(n, min_periods=n).max() - low.rolling(n, min_periods=n).min()
+    ratio = tr_sum / rng.where(rng > 0)
+    return 100.0 * np.log10(ratio.where(ratio > 0)) / np.log10(n)
+
+
 def streak_true(flag: pd.Series) -> pd.Series:
     """Length of the current consecutive run of True values (0 where False)."""
     f = flag

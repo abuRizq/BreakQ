@@ -2,7 +2,8 @@ import numpy as np
 import pandas as pd
 
 from breakq.indicators import (
-    atr, donchian, ema, linreg_endpoint, percentile_rank, rsi, streak_true, zscore,
+    atr, choppiness_index, donchian, efficiency_ratio, ema, linreg_endpoint,
+    percentile_rank, rsi, streak_true, zscore,
 )
 
 
@@ -72,3 +73,29 @@ def test_zscore_flags_volume_spike():
     v = pd.Series([1000.0] * 99 + [5000.0])
     z = zscore(v + pd.Series(np.random.default_rng(1).normal(0, 10, 100)), 50)
     assert z.iloc[-1] > 3
+
+
+def test_efficiency_ratio_trend_vs_chop():
+    # a perfectly straight ramp is maximally efficient (~1.0)
+    ramp = pd.Series(np.linspace(100.0, 200.0, 100))
+    er_trend = efficiency_ratio(ramp, 20)
+    assert er_trend.iloc[-1] > 0.99
+    # a pure zig-zag travels far but goes nowhere -> efficiency ~0
+    zig = pd.Series([100.0 + (i % 2) for i in range(100)])
+    er_chop = efficiency_ratio(zig, 20)
+    assert er_chop.iloc[-1] < 0.1
+    assert er_trend.iloc[:19].isna().all()  # needs n bars of history
+
+
+def test_choppiness_index_trend_low_range_high():
+    n = 120
+    # a strong, low-noise uptrend should read as LOW choppiness
+    close = pd.Series(np.linspace(100.0, 300.0, n))
+    high, low = close + 0.5, close - 0.5
+    ci_trend = choppiness_index(high, low, close, 14)
+    assert ci_trend.iloc[-1] < 40.0
+    # a tight oscillating range should read as HIGH choppiness
+    rclose = pd.Series(100.0 + np.sin(np.arange(n)) * 2.0)
+    rhigh, rlow = rclose + 0.5, rclose - 0.5
+    ci_range = choppiness_index(rhigh, rlow, rclose, 14)
+    assert ci_range.iloc[-1] > 60.0

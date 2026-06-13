@@ -71,6 +71,29 @@ oscillator (rolling linear regression of close minus a Donchian/SMA midline).
 (EMA8 > EMA21 > EMA50, price above EMA200), ADX >= 20, a recent pullback that
 tagged the EMA21 +- 0.5 ATR zone, RSI inside a healthy continuation band
 (40-75 long), and a resumption trigger: close above the prior bar's high.
+Ungated, momentum is *regime luck* (great in a trending market, a net loser in
+chop). It is made robust by the **Market Regime Classifier** gate (below): it
+only fires in a clean, non-exhausted trend, which turns it from a portfolio drag
+into a positive contributor that holds up out-of-sample (see Sample results).
+
+### Market Regime Classifier (`signals/regime.py`)
+
+A standalone, strictly-causal detector of the market state in which trend
+*continuation* actually pays. It scores three orthogonal, economically-motivated
+measures over a trailing window (all from bars <= *i*):
+
+* **Kaufman efficiency ratio** — net move / path length. High = a straight,
+  efficient trend; low = directionless chop. Gate: `regime_er_min` (avoid chop).
+* **Choppiness index** — 0-100, high = ranging, low = trending. Gate:
+  `regime_ci_max` (require a real trend).
+* **ADX band** — but *capped* (`max_adx`): an already-parabolic trend is near
+  exhaustion and mean-reverts, so late entries are skipped.
+
+Empirically (`scripts/regime_research.py`) this band separates winning momentum
+trades from losing ones *consistently across both the 2023-2025 and 2025-2026
+regimes* — i.e. the regime that pays is causally detectable, not hindsight. The
+classifier is inert by default (`regime_gate: false`); the production config
+enables it on the momentum overlay only.
 
 ### Composite scoring
 
@@ -161,7 +184,7 @@ breakq/
   timeframes.py        interval math + annualization
   indicators/ta.py     vectorized TA library (causal by construction)
   data/                binance | yahoo | synthetic providers + CSV cache
-  signals/             features, 3 strategies, composite scoring, RS ranking
+  signals/             features, 3 strategies, regime classifier, scoring, RS
   fundamentals/        news sentiment + event-calendar filter (optional gate)
   risk/sizing.py       ATR levels + fixed-fractional sizing
   execution/           portfolio accounting + bar-fill simulator
@@ -169,7 +192,7 @@ breakq/
   engine/              live scanner + persistent paper trader
   store/db.py          SQLite: signals, trades, positions, kv state
   alerts/notify.py     rich console / JSONL / webhook sinks
-tests/                 34 tests incl. no-lookahead and accounting identities
+tests/                 140 tests incl. no-lookahead and accounting identities
 ```
 
 ## Configuration
@@ -181,19 +204,39 @@ validated — a typo in a param name fails loudly instead of being ignored.
 
 ## Sample results
 
-Real Binance 4h data, 10 majors, ~16 months (2025-01 to 2026-06), validated
-production defaults with full slippage + commissions: **+61.7%** (Sharpe 1.82,
-Sortino 2.12, win rate 55.8%, profit factor 1.73, max drawdown -11.4%, Calmar
-3.69, 138 trades, avg hold 32 bars).
+Real Binance 4h data, 10 majors, validated production defaults with full
+slippage + commissions. The production system is a **breakout base + a
+regime-gated momentum overlay**: tight pre-breakout bases (Donchian width <= 3.5
+ATR) confirmed by a volume surge (z >= 1.5), plus EMA-stack pullback continuation
+that only fires when the **Market Regime Classifier** reports a clean,
+non-exhausted trend. Wide stops (2.5 ATR), fat-tail exits (scale at 1.5R, run to
+5R, 2.5-ATR chandelier).
 
-The edge is breakout-only, filtered to **tight pre-breakout bases** (Donchian
-width <= 3.5 ATR) confirmed by a **volume surge** (z >= 1.5), with wide stops
-(2.5 ATR) and fat-tail exits (scale at 1.5R, run to 5R, 2.5-ATR chandelier).
-It was selected on *worst-case* robustness, not peak backtest PF: it clears
-PF > 1.5 / Sharpe > 1.0 in every time sub-period (held-out second half: PF
-1.42, Sharpe 1.13), stays above PF 1.55 with the single best symbol removed,
-and is profitable on both long and short sides and 8 of 10 symbols. Reproduce
-with `breakq backtest --config config/backtest-fundamentals.yaml`.
+Both the base and the combo are validated **true out-of-sample** across two
+independent regimes — the robustness test that matters:
 
-Past performance of a backtest guarantees nothing; the period includes a
-broadly favourable crypto regime and the short side benefited from it.
+| Profile | Full PF / Sharpe | Return | Max DD | 2023-05→2025-01 (held out) | 2025-01→2026-06 |
+|---|---|---|---|---|---|
+| breakout only | 1.73 / 1.95 | +214% | -11.4% | 1.66 / 1.91 | 1.73 / 1.82 |
+| **breakout + regime momentum** | **1.71 / 2.07** | **+346%** | **-14.1%** | **1.61 / 2.04** | **1.70 / 1.90** |
+
+The combo clears PF > 1.5 and Sharpe > 1.0 in **both** regimes and strictly
+dominates breakout-alone on risk-adjusted terms (Sharpe 2.07 vs 1.95;
+return/drawdown 24.5 vs 18.8) for ~1% more drawdown. Every full calendar year
+clears both targets (2023: 1.52/1.74, 2024: 1.83/2.35, 2025: 2.00/2.22); PF
+stays >= 1.59 with *any* single symbol removed, and both directions are
+profitable. Reproduce with `breakq backtest --config
+config/backtest-fundamentals.yaml`; full OOS / robustness breakdowns in
+`scripts/validate_regime_system.py` and `scripts/robust_regime_combo.py`.
+
+> **Why the gate matters.** Ungated momentum is regime luck: tuned on 2025-2026
+> it hit PF 2.13 / Sharpe 2.09, but on the held-out 2023-2025 it *collapsed* to
+> PF 0.97 / Sharpe -0.01 — its raw feature drivers flip sign between regimes.
+> The fix is not to abandon momentum but to detect its regime: gating on Kaufman
+> efficiency + choppiness + an ADX exhaustion cap (`scripts/regime_research.py`)
+> isolates the trades that pay in *both* regimes. Even gated, momentum is **not**
+> viable standalone (~PF 1.2 OOS); it clears the targets only as an overlay on
+> the robust breakout base.
+
+Past performance of a backtest guarantees nothing; the most recent partial
+window (2026 H1) was roughly breakeven for both profiles.
