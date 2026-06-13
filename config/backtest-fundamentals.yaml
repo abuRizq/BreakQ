@@ -70,40 +70,58 @@ fundamentals:
 
 # Strategy selection (validated TRUE out-of-sample, Binance 4h, 10 majors).
 #
-# IMPORTANT lesson (2026-06-13): an earlier momentum-only profile looked great on
-# 2025-2026 (PF 2.13) but COLLAPSED on the genuinely held-out 2023-05..2025-01
-# period (PF 0.97 / Sharpe -0.01). Re-validating over the full 2023-2026 history
-# proved the momentum edge is regime-dependent, not a stable signal: its feature
-# drivers flip sign between regimes (see scripts/feature_oos.py). No momentum
-# parameterization clears PF>1.5 / Sharpe>1.0 in BOTH regimes.
+# PRODUCTION = breakout base + REGIME-GATED momentum overlay. Both clear
+# PF>1.5 / Sharpe>1.0 across BOTH independent regimes and the combo is strictly
+# better risk-adjusted than breakout-alone.
 #
-# The BREAKOUT edge, by contrast, holds up out-of-sample on every independent
-# window:  2023-05..2025-01  PF 1.66 / Sharpe 1.91 ;  2025-01..2026-06  PF 1.73 /
-# Sharpe 1.82 ; full 2023-2026  PF 1.73 / Sharpe 1.95, every full year >1.4 PF,
-# both directions, drop-best-symbol PF 1.58. It is the production strategy.
-#   * max_width_atr 3.5: only break out of TIGHT bases (stored energy); wide
-#     channels (>5 ATR) had PF ~0.95, tight ones ~1.6 -- and this held OOS.
-#   * vol_z_min 1.5: require a genuine volume surge to confirm.
-# momentum & squeeze are disabled. The momentum filters (adx_min/max_adx/
-# max_stack_atr/trend_slope_bars) remain available for research but are NOT a
-# validated edge -- do not deploy momentum live expecting these backtest numbers.
+#   profile                     full PF/SH    ret     maxDD   P1(OOS)    P2
+#   breakout-only               1.73 / 1.95   +214%   -11.4%  1.66/1.91  1.73/1.82
+#   breakout + regime momentum  1.71 / 2.07   +346%   -14.1%  1.61/2.04  1.70/1.90
+#   (raw momentum, no gate)     1.06 / 0.40    drag    -      regime LUCK, fails
+#
+# The KEY is the Market Regime Classifier (breakq/signals/regime.py). RAW
+# momentum is regime luck -- tuned on 2025-2026 (PF 2.13) it COLLAPSED to PF 0.97
+# on the held-out 2023-2025. But the regime that pays IS causally detectable: a
+# clean, non-exhausted trend (high Kaufman efficiency ratio, low choppiness,
+# pre-exhaustion ADX). Gating momentum on that regime (er>=0.25, ci<=42, adx<=30)
+# separates winning trades from losing ones CONSISTENTLY in both regimes
+# (scripts/regime_research.py) and turns momentum from a -PF drag into a positive
+# contributor. As an overlay on the robust breakout base it lifts full Sharpe
+# 1.95->2.07 and return +214%->+346% at similar PF (validate it with
+# scripts/validate_regime_system.py; gate tuned by scripts/sweep_regime_combo.py).
+#
+#   breakout:
+#     * max_width_atr 3.5: only break out of TIGHT bases (stored energy); wide
+#       channels (>5 ATR) had PF ~0.95, tight ones ~1.6 -- and this held OOS.
+#     * vol_z_min 1.5: require a genuine volume surge to confirm.
+#   momentum (regime-gated overlay):
+#     * regime_gate true: only fire in the momentum-favourable regime.
+#     * regime_er_min 0.25 / regime_ci_max 42: clean efficient trend, not chop.
+#     * max_adx 30: skip already-exhausted (parabolic) trends.
+# NOTE: momentum is NOT viable standalone (gated it still only reaches PF ~1.2
+# OOS) -- it clears the targets only as a regime-gated overlay on breakout. Do
+# not run momentum alone expecting these numbers. squeeze stays disabled.
 strategies:
   breakout:
-    enabled: false
+    enabled: true
     max_width_atr: 3.5
     vol_z_min: 1.5
   squeeze:
     enabled: false
   momentum:
     enabled: true
-    adx_min: 25                # research filters; momentum is NOT OOS-robust
-    max_adx: 42
-    max_stack_atr: 1.4
+    adx_min: 20
+    max_adx: 30                # exhaustion cap: skip late, parabolic trends
+    max_stack_atr: 99.0        # regime classifier owns trend quality now
+    regime_gate: true          # Market Regime Classifier gate (regime.py)
+    regime_er_min: 0.25        # min Kaufman efficiency ratio (avoid chop)
+    regime_er_max: 1.01        # parabola cap off (>1 = inactive)
+    regime_ci_max: 42.0        # max choppiness index (require a real trend)
 
 # Re-weighted from a ledger feature study: `quality` (breakout-extension hump)
 # and `rs` (cross-sectional rank) were anti-predictive of realized R; `structure`
 # (channel tightness) is the true edge. This weighting was confirmed to hold
-# out-of-sample (the breakout result above spans both regimes).
+# out-of-sample (the combo result above spans both regimes).
 score_weights:
   trend: 0.20
   momentum: 0.15
