@@ -80,3 +80,119 @@ def test_max_open_positions_respected():
         open_now += delta
         peak = max(peak, open_now)
     assert peak <= cfg.risk.max_open_positions
+
+
+# ── Date-range tests ──────────────────────────────────────────────────────────
+
+def _run_with_dates(start: str | None = None, end: str | None = None,
+                    bars: int = 2200, seed: int = 42):
+    """Helper: run a backtest with optional start_date / end_date."""
+    import pandas as pd
+    provider = SyntheticProvider(seed=seed)
+    data = {sym: provider.fetch_ohlcv(sym, "4h", limit=bars) for sym in SYMBOLS}
+    cfg = EngineConfig()
+    cfg.risk.min_score = 40.0
+    cfg.backtest.warmup_bars = 50
+    if start:
+        cfg.backtest.start_date = start
+    if end:
+        cfg.backtest.end_date = end
+    strategies = [DonchianBreakout()]
+    result = Backtester(strategies, cfg, calendar="crypto").run(data, "4h")
+    return result, cfg
+
+
+def test_date_range_equity_timestamps_within_bounds():
+    """All equity-curve timestamps must fall within [start_date, end_date]."""
+    import pandas as pd
+    start = "2025-06-01"
+    end   = "2025-09-30"
+
+    # Build synthetic data anchored so the date range falls inside it
+    provider = SyntheticProvider(seed=7)
+    raw = {sym: provider.fetch_ohlcv(sym, "4h", limit=3000) for sym in SYMBOLS}
+
+    # Shift the index so our date window is inside the data
+    mid = pd.Timestamp("2025-08-01", tz="UTC")
+    for sym in SYMBOLS:
+        df = raw[sym].copy()
+        shift = mid - df.index[len(df) // 2]
+        df.index = df.index + shift
+        raw[sym] = df
+
+    cfg = EngineConfig()
+    cfg.risk.min_score = 40.0
+    cfg.backtest.warmup_bars = 50
+    cfg.backtest.start_date = start
+    cfg.backtest.end_date = end
+    strategies = [DonchianBreakout()]
+    result = Backtester(strategies, cfg, calendar="crypto").run(raw, "4h")
+
+    if result.equity.empty:
+        pytest.skip("no bars survived the date-range slice (data may not overlap)")
+
+    start_ts = pd.Timestamp(start, tz="UTC")
+    end_ts   = pd.Timestamp(end,   tz="UTC") + pd.Timedelta(days=1)
+
+    assert (result.equity.index >= start_ts).all(), \
+        "equity has timestamps before start_date"
+    assert (result.equity.index < end_ts).all(), \
+        "equity has timestamps after end_date"
+
+
+def test_start_date_only_no_early_bars():
+    """With only start_date, no bar should precede the start boundary."""
+    import pandas as pd
+    provider = SyntheticProvider(seed=13)
+    raw = {sym: provider.fetch_ohlcv(sym, "4h", limit=2500) for sym in SYMBOLS}
+
+    # Anchor data around 2025
+    anchor = pd.Timestamp("2025-07-01", tz="UTC")
+    for sym in SYMBOLS:
+        df = raw[sym].copy()
+        shift = anchor - df.index[len(df) // 2]
+        df.index = df.index + shift
+        raw[sym] = df
+
+    cfg = EngineConfig()
+    cfg.risk.min_score = 40.0
+    cfg.backtest.warmup_bars = 50
+    cfg.backtest.start_date = "2025-09-01"
+    strategies = [DonchianBreakout()]
+    result = Backtester(strategies, cfg, calendar="crypto").run(raw, "4h")
+
+    if result.equity.empty:
+        pytest.skip("no data after start_date in synthetic window")
+
+    start_ts = pd.Timestamp("2025-09-01", tz="UTC")
+    assert (result.equity.index >= start_ts).all(), \
+        "equity has timestamps before start_date"
+
+
+def test_end_date_only_no_late_bars():
+    """With only end_date, no bar should come after the end boundary (inclusive day)."""
+    import pandas as pd
+    provider = SyntheticProvider(seed=17)
+    raw = {sym: provider.fetch_ohlcv(sym, "4h", limit=2500) for sym in SYMBOLS}
+
+    anchor = pd.Timestamp("2025-07-01", tz="UTC")
+    for sym in SYMBOLS:
+        df = raw[sym].copy()
+        shift = anchor - df.index[len(df) // 2]
+        df.index = df.index + shift
+        raw[sym] = df
+
+    cfg = EngineConfig()
+    cfg.risk.min_score = 40.0
+    cfg.backtest.warmup_bars = 50
+    cfg.backtest.end_date = "2025-06-01"
+    strategies = [DonchianBreakout()]
+    result = Backtester(strategies, cfg, calendar="crypto").run(raw, "4h")
+
+    if result.equity.empty:
+        pytest.skip("no data before end_date in synthetic window")
+
+    end_ts = pd.Timestamp("2025-06-01", tz="UTC") + pd.Timedelta(days=1)
+    assert (result.equity.index < end_ts).all(), \
+        "equity has timestamps after end_date"
+

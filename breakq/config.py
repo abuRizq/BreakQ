@@ -69,6 +69,8 @@ class BacktestConfig:
     initial_equity: float = 100_000.0
     bars: int = 3000
     warmup_bars: int = 210              # bars skipped before signals are eligible
+    start_date: str | None = None       # YYYY-MM-DD; if set, slice data from this date
+    end_date: str | None = None         # YYYY-MM-DD inclusive; if set, slice data up to this date
 
 
 @dataclass

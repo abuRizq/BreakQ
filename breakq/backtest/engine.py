@@ -146,6 +146,48 @@ class Backtester:
     def run(self, data: dict[str, pd.DataFrame], timeframe: str) -> BacktestResult:
         cfg = self.cfg
         frames = {sym: enrich(df) for sym, df in data.items()}
+
+        # ── Date-range slicing ────────────────────────────────────────────────
+        # Apply start_date / end_date if configured.  The data layer may have
+        # already filtered by these bounds (Binance range fetch), but we also
+        # enforce it here so that all providers behave identically.
+        start_ts = None
+        end_ts = None
+        if cfg.backtest.start_date:
+            start_ts = pd.Timestamp(cfg.backtest.start_date, tz="UTC")
+        if cfg.backtest.end_date:
+            # end_date is *inclusive*, so advance to end of the day
+            end_ts = pd.Timestamp(cfg.backtest.end_date, tz="UTC") + pd.Timedelta(days=1)
+
+        if start_ts is not None or end_ts is not None:
+            sliced: dict[str, pd.DataFrame] = {}
+            for sym, fdf in frames.items():
+                idx = fdf.index
+                mask = pd.Series(True, index=idx)
+                if start_ts is not None:
+                    mask &= idx >= start_ts
+                if end_ts is not None:
+                    mask &= idx < end_ts
+                fdf_sliced = fdf.loc[mask]
+                if len(fdf_sliced) <= cfg.backtest.warmup_bars + 10:
+                    log.warning(
+                        "engine: %s has only %d bars after date-range slice; skipping",
+                        sym, len(fdf_sliced),
+                    )
+                    continue
+                sliced[sym] = fdf_sliced
+            frames = sliced
+            if not frames:
+                log.error("engine: no symbols have sufficient data in the requested date range")
+                return BacktestResult(
+                    equity=pd.Series(dtype=float),
+                    trades=[],
+                    metrics={},
+                    signals_total=0,
+                    signals_dropped=0,
+                )
+        # ─────────────────────────────────────────────────────────────────────
+
         ranks = rs_rank(frames)
         events, n_signals = self._collect_signals(frames, ranks, timeframe)
         log.info("collected %d qualifying signals across %d symbols", n_signals, len(frames))

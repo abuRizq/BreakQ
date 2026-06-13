@@ -1,3 +1,11 @@
+"""Data providers for BreakQ.
+
+All providers implement DataProvider.fetch_ohlcv with optional *start* / *end*
+UTC-aware Timestamps.  When date bounds are given they take priority over the
+*limit* argument for the returned window.
+"""
+from __future__ import annotations
+
 import logging
 import os
 import time
@@ -11,6 +19,14 @@ from .base import DataError, DataProvider
 log = logging.getLogger(__name__)
 
 
+def _tf_to_ms(timeframe: str) -> int:
+    """Convert a timeframe string like '4h', '1d' to milliseconds."""
+    units = {"m": 60_000, "h": 3_600_000, "d": 86_400_000, "w": 604_800_000}
+    unit = timeframe[-1]
+    qty = int(timeframe[:-1])
+    return qty * units[unit]
+
+
 class BinanceProvider(DataProvider):
     """Binance REST API provider."""
 
@@ -18,34 +34,71 @@ class BinanceProvider(DataProvider):
         self.session = session or requests.Session()
         self.calendar = "24/7"
 
-    def fetch_ohlcv(self, symbol: str, timeframe: str, limit: int) -> pd.DataFrame:
+    def fetch_ohlcv(
+        self,
+        symbol: str,
+        timeframe: str,
+        limit: int,
+        start: Optional[pd.Timestamp] = None,
+        end: Optional[pd.Timestamp] = None,
+    ) -> pd.DataFrame:
         url = "https://api.binance.com/api/v3/klines"
-        all_klines = []
-        rem = limit + 1
-        end_time = None
+        all_klines: list = []
 
-        while rem > 0:
-            batch = min(rem, 1000)
-            params = {"symbol": symbol, "interval": timeframe, "limit": batch}
-            if end_time is not None:
-                params["endTime"] = end_time
+        # Convert date bounds to millisecond epoch for Binance API
+        start_ms = int(start.timestamp() * 1000) if start is not None else None
+        end_ms = int(end.timestamp() * 1000) if end is not None else None
 
-            try:
-                resp = self.session.get(url, params=params)
-                resp.raise_for_status()
-            except Exception as e:
-                raise DataError(f"Binance fetch failed: {e}") from e
+        # When both bounds are known we can estimate bars needed; otherwise
+        # fall back to the plain *limit* walk.
+        use_date_range = start_ms is not None or end_ms is not None
 
-            data = resp.json()
-            if not data:
-                break
-
-            all_klines = data + all_klines
-            rem -= len(data)
-            end_time = data[0][0] - 1
-
-            if len(data) < batch:
-                break
+        if use_date_range:
+            # Fetch everything in the window page-by-page forward
+            cursor_start = start_ms
+            while True:
+                params: dict = {"symbol": symbol, "interval": timeframe, "limit": 1000}
+                if cursor_start is not None:
+                    params["startTime"] = cursor_start
+                if end_ms is not None:
+                    params["endTime"] = end_ms
+                try:
+                    resp = self.session.get(url, params=params)
+                    resp.raise_for_status()
+                except Exception as e:
+                    raise DataError(f"Binance fetch failed: {e}") from e
+                data = resp.json()
+                if not data:
+                    break
+                all_klines.extend(data)
+                if len(data) < 1000:
+                    break
+                # Advance cursor past the last fetched bar
+                cursor_start = data[-1][0] + _tf_to_ms(timeframe)
+                if end_ms is not None and cursor_start > end_ms:
+                    break
+        else:
+            # Original behaviour: walk backwards from now fetching *limit* bars
+            rem = limit + 1
+            end_time = None
+            while rem > 0:
+                batch = min(rem, 1000)
+                params = {"symbol": symbol, "interval": timeframe, "limit": batch}
+                if end_time is not None:
+                    params["endTime"] = end_time
+                try:
+                    resp = self.session.get(url, params=params)
+                    resp.raise_for_status()
+                except Exception as e:
+                    raise DataError(f"Binance fetch failed: {e}") from e
+                data = resp.json()
+                if not data:
+                    break
+                all_klines = data + all_klines
+                rem -= len(data)
+                end_time = data[0][0] - 1
+                if len(data) < batch:
+                    break
 
         if not all_klines:
             raise DataError(f"No data returned for {symbol}")
@@ -61,11 +114,17 @@ class BinanceProvider(DataProvider):
         for col in ["open", "high", "low", "close", "volume"]:
             df[col] = df[col].astype(float)
 
-        now_ms = int(time.time() * 1000)
-        if int(df["close_time"].iloc[-1]) > now_ms:
-            df = df.iloc[:-1]
+        # Drop the still-open (current) bar when no end bound was supplied
+        if end_ms is None:
+            now_ms = int(time.time() * 1000)
+            if int(df["close_time"].iloc[-1]) > now_ms:
+                df = df.iloc[:-1]
 
-        return df[["open", "high", "low", "close", "volume"]].tail(limit)
+        df = df[["open", "high", "low", "close", "volume"]]
+
+        if use_date_range:
+            return df
+        return df.tail(limit)
 
 
 class YahooProvider(DataProvider):
@@ -74,25 +133,47 @@ class YahooProvider(DataProvider):
     def __init__(self):
         self.calendar = "NYSE"
 
-    def fetch_ohlcv(self, symbol: str, timeframe: str, limit: int) -> pd.DataFrame:
+    def fetch_ohlcv(
+        self,
+        symbol: str,
+        timeframe: str,
+        limit: int,
+        start: Optional[pd.Timestamp] = None,
+        end: Optional[pd.Timestamp] = None,
+    ) -> pd.DataFrame:
         import yfinance as yf
         try:
             tf_map = {"1d": "1d", "1h": "60m"}
             interval = tf_map.get(timeframe, "1d")
-            df = yf.download(symbol, period="max", interval=interval, progress=False)
+
+            yf_kwargs: dict = {"interval": interval, "progress": False}
+            if start is not None or end is not None:
+                if start is not None:
+                    yf_kwargs["start"] = start.strftime("%Y-%m-%d")
+                if end is not None:
+                    yf_kwargs["end"] = end.strftime("%Y-%m-%d")
+            else:
+                yf_kwargs["period"] = "max"
+
+            df = yf.download(symbol, **yf_kwargs)
             if df.empty:
                 raise DataError(f"No data for {symbol}")
-            
+
             if isinstance(df.columns, pd.MultiIndex):
                 df.columns = df.columns.droplevel(1)
             df.columns = [c.lower() for c in df.columns]
-            
+
             if df.index.tz is None:
                 df.index = df.index.tz_localize("UTC")
             else:
                 df.index = df.index.tz_convert("UTC")
-                
-            return df[["open", "high", "low", "close", "volume"]].tail(limit)
+
+            df = df[["open", "high", "low", "close", "volume"]]
+            if start is None and end is None:
+                df = df.tail(limit)
+            return df
+        except DataError:
+            raise
         except Exception as e:
             raise DataError(f"Yahoo fetch failed: {e}") from e
 
@@ -104,22 +185,51 @@ class SyntheticProvider(DataProvider):
         self.calendar = "24/7"
         self.seed = seed
 
-    def fetch_ohlcv(self, symbol: str, timeframe: str, limit: int) -> pd.DataFrame:
+    def fetch_ohlcv(
+        self,
+        symbol: str,
+        timeframe: str,
+        limit: int,
+        start: Optional[pd.Timestamp] = None,
+        end: Optional[pd.Timestamp] = None,
+    ) -> pd.DataFrame:
         import numpy as np
+
         rng = np.random.default_rng(self.seed)
-        now = pd.Timestamp.now(tz="UTC")
-        idx = pd.date_range(end=now, periods=limit, freq="4h")
-        df = pd.DataFrame(index=idx, columns=["open", "high", "low", "close", "volume"])
-        
-        steps = rng.standard_normal(limit) * 0.01
+
+        # Determine index
+        if start is not None and end is not None:
+            freq = timeframe.replace("h", "H").replace("d", "D").replace("m", "T")
+            idx = pd.date_range(start=start, end=end, freq=freq, tz="UTC")
+            n = len(idx)
+            if n == 0:
+                raise DataError(f"SyntheticProvider: end ({end}) is before start ({start})")
+        elif start is not None:
+            freq = timeframe.replace("h", "H").replace("d", "D").replace("m", "T")
+            idx = pd.date_range(start=start, periods=limit, freq=freq, tz="UTC")
+            n = limit
+        elif end is not None:
+            freq = timeframe.replace("h", "H").replace("d", "D").replace("m", "T")
+            idx = pd.date_range(end=end, periods=limit, freq=freq, tz="UTC")
+            n = limit
+        else:
+            now = pd.Timestamp.now(tz="UTC")
+            idx = pd.date_range(end=now, periods=limit, freq="4h")
+            n = limit
+
+        steps = rng.standard_normal(n) * 0.01
         prices = 100.0 * np.exp(np.cumsum(steps))
-        
+
+        df = pd.DataFrame(index=idx, columns=["open", "high", "low", "close", "volume"])
         df["close"] = prices
         df["open"] = df["close"].shift(1).fillna(100.0)
-        df["high"] = df[["open", "close"]].max(axis=1) * (1 + np.abs(rng.standard_normal(limit)) * 0.005)
-        df["low"] = df[["open", "close"]].min(axis=1) * (1 - np.abs(rng.standard_normal(limit)) * 0.005)
-        df["volume"] = rng.lognormal(10, 1, limit)
-        
+        df["high"] = df[["open", "close"]].max(axis=1) * (
+            1 + np.abs(rng.standard_normal(n)) * 0.005
+        )
+        df["low"] = df[["open", "close"]].min(axis=1) * (
+            1 - np.abs(rng.standard_normal(n)) * 0.005
+        )
+        df["volume"] = rng.lognormal(10, 1, n)
         return df
 
 
@@ -131,28 +241,50 @@ class CachedProvider(DataProvider):
         self.cache_dir = cache_dir
         self.calendar = getattr(provider, "calendar", "24/7")
 
-    def fetch_ohlcv(self, symbol: str, timeframe: str, limit: int) -> pd.DataFrame:
+    def fetch_ohlcv(
+        self,
+        symbol: str,
+        timeframe: str,
+        limit: int,
+        start: Optional[pd.Timestamp] = None,
+        end: Optional[pd.Timestamp] = None,
+    ) -> pd.DataFrame:
         os.makedirs(self.cache_dir, exist_ok=True)
         safe_sym = symbol.replace("/", "_").replace("-", "_")
-        cache_path = os.path.join(self.cache_dir, f"{safe_sym}_{timeframe}.pkl")
-        
+
+        # Include date bounds in the cache key so different ranges don't collide
+        date_tag = ""
+        if start is not None:
+            date_tag += f"_from{start.strftime('%Y%m%d')}"
+        if end is not None:
+            date_tag += f"_to{end.strftime('%Y%m%d')}"
+
+        cache_path = os.path.join(
+            self.cache_dir, f"{safe_sym}_{timeframe}{date_tag}.pkl"
+        )
+
         df = None
         if os.path.exists(cache_path):
             try:
                 cached = pd.read_pickle(cache_path)
-                if len(cached) >= limit:
+                # Only reuse cache when no date bounds (plain limit-based) or
+                # when date bounds match exactly (same filename guarantees that).
+                if start is not None or end is not None:
+                    df = cached  # exact key match
+                elif len(cached) >= limit:
                     df = cached.tail(limit)
             except Exception as e:
                 log.debug("Cache read failed: %s", e)
-        
+
         if df is None:
-            df = self.provider.fetch_ohlcv(symbol, timeframe, limit)
+            df = self.provider.fetch_ohlcv(symbol, timeframe, limit, start=start, end=end)
             try:
                 df.to_pickle(cache_path)
             except Exception as e:
                 log.debug("Cache write failed: %s", e)
-                
+
         return df
+
 
 __all__ = [
     "BinanceProvider",

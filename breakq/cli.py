@@ -89,6 +89,10 @@ def _apply_overrides(cfg: EngineConfig, args) -> None:
         cfg.risk.min_score = args.min_score
     if getattr(args, "no_fundamentals", False):
         cfg.fundamentals.enabled = False
+    if getattr(args, "start", None):
+        cfg.backtest.start_date = args.start
+    if getattr(args, "end", None):
+        cfg.backtest.end_date = args.end
 
 
 def make_fundamentals(cfg: EngineConfig) -> FundamentalFilter:
@@ -193,16 +197,49 @@ def _fmt_metric(key: str, value) -> str:
     return str(value)
 
 
+def _parse_date(date_str: str | None, label: str) -> "pd.Timestamp | None":
+    """Parse a YYYY-MM-DD string into a UTC-aware Timestamp."""
+    if date_str is None:
+        return None
+    import pandas as pd
+    try:
+        return pd.Timestamp(date_str, tz="UTC")
+    except Exception as exc:
+        raise SystemExit(f"Invalid {label} date {date_str!r}: {exc}") from exc
+
+
 def cmd_backtest(cfg: EngineConfig, args) -> int:
+    import pandas as pd
     provider = make_provider(cfg.scan.provider, cfg)
     if cfg.scan.provider != "synthetic" and not args.no_cache:
         provider = CachedProvider(provider, cache_dir=cfg.paths.cache_dir)
     strategies = build_strategies(cfg)
 
+    # Resolve optional date bounds
+    start_ts = _parse_date(cfg.backtest.start_date, "start_date")
+    end_ts   = _parse_date(cfg.backtest.end_date,   "end_date")
+
+    if start_ts is not None or end_ts is not None:
+        # When bounds are given, ask for a large window; the engine will slice
+        fetch_limit = cfg.backtest.bars * 4
+        range_desc = (
+            f"{start_ts.date() if start_ts else 'earliest'} -> "
+            f"{end_ts.date() if end_ts else 'latest'}"
+        )
+        log.info("date-range backtest: %s (fetch limit=%d)", range_desc, fetch_limit)
+    else:
+        fetch_limit = cfg.backtest.bars
+        start_ts = end_ts = None
+
     data = {}
     for sym in cfg.scan.symbols:
         try:
-            df = provider.fetch_ohlcv(sym, cfg.scan.timeframe, limit=cfg.backtest.bars)
+            df = provider.fetch_ohlcv(
+                sym, cfg.scan.timeframe,
+                limit=fetch_limit,
+                start=start_ts,
+                end=end_ts,
+            )
         except DataError as exc:
             log.warning("skipping %s: %s", sym, exc)
             continue
@@ -354,6 +391,10 @@ def main(argv: list[str] | None = None) -> int:
     p_bt.add_argument("--equity", type=float, help="initial equity")
     p_bt.add_argument("--no-cache", action="store_true", help="bypass the data cache")
     p_bt.add_argument("--detailed", action="store_true", help="print detailed breakdown reports")
+    p_bt.add_argument("--start", metavar="YYYY-MM-DD",
+                      help="backtest start date (inclusive, UTC); overrides start_date in config")
+    p_bt.add_argument("--end", metavar="YYYY-MM-DD",
+                      help="backtest end date (inclusive, UTC); overrides end_date in config")
 
     p_news = sub.add_parser("news", help="inspect fundamental/news state per symbol")
     _add_common(p_news)

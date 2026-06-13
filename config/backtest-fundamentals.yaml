@@ -34,6 +34,10 @@ backtest:
   initial_equity: 100000.0
   bars: 3000
   warmup_bars: 210
+  # start_date: "2024-01-01"   # اختياري: حدد تاريخ بداية الفترة (YYYY-MM-DD، UTC)
+  # end_date:   "2024-12-31"   # اختياري: حدد تاريخ نهاية الفترة (YYYY-MM-DD، شامل)
+  # ملاحظة: عند تحديد التواريخ يتجاهل المحرك قيمة bars ويعمل على النطاق المحدد
+
 
 paths:
   db_path: data/breakq.db
