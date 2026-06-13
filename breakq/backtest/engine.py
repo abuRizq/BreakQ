@@ -30,6 +30,7 @@ from ..ledger.snapshot import (
 )
 from ..ledger.writer import NullLedgerWriter
 from ..models import Signal, Trade
+from ..risk import PortfolioGovernor
 from ..signals import build_signal, enrich, rs_rank
 from ..signals.scoring import rs_component
 from ..timeframes import bars_per_year, tf_seconds
@@ -192,6 +193,7 @@ class Backtester:
         events, n_signals = self._collect_signals(frames, ranks, timeframe)
         log.info("collected %d qualifying signals across %d symbols", n_signals, len(frames))
 
+        governor = PortfolioGovernor(cfg.risk, frames)
         sd = {sym: _SymbolData(fdf) for sym, fdf in frames.items()}
         timeline = sorted(set().union(*(set(d.index) for d in sd.values())))
 
@@ -209,8 +211,11 @@ class Backtester:
                 bar = d.bar(i)
                 if sym in pending:
                     sig = pending.pop(sym)
-                    if sym not in portfolio.positions and len(portfolio.positions) < cfg.risk.max_open_positions:
-                        equity_now = portfolio.equity(last_price)
+                    equity_now = portfolio.equity(last_price)
+                    heat_ok, heat_reason = governor.allow(sig, ts, portfolio.positions, equity_now)
+                    if (sym not in portfolio.positions
+                            and len(portfolio.positions) < cfg.risk.max_open_positions
+                            and heat_ok):
                         pos = self.sim.open_from_signal(portfolio, sig, bar.open, ts, equity_now)
                         if pos is None:
                             # HOOK 2: BLOCKED_SIZING
@@ -227,9 +232,13 @@ class Backtester:
                                 equity_now, cfg.execution, ts,
                             ))
                     else:
-                        # HOOK 2: BLOCKED_DUPLICATE (position already open)
-                        reason = "symbol_in_positions" if sym in portfolio.positions else "max_positions_reached"
-                        state = "BLOCKED_DUPLICATE" if sym in portfolio.positions else "BLOCKED_LIMIT"
+                        # HOOK 2: BLOCKED (duplicate / position limit / portfolio heat)
+                        if sym in portfolio.positions:
+                            state, reason = "BLOCKED_DUPLICATE", "symbol_in_positions"
+                        elif len(portfolio.positions) >= cfg.risk.max_open_positions:
+                            state, reason = "BLOCKED_LIMIT", "max_positions_reached"
+                        else:
+                            state, reason = "BLOCKED_HEAT", heat_reason
                         self.ledger.write(build_blocked_update(
                             sig.signal_id, state, reason, ts,
                         ))
@@ -250,6 +259,7 @@ class Backtester:
                         self.ledger.write(build_trailing_update(pos.signal_id, bar.ts))
                     # HOOK 4: Terminal exit
                     for trade in trades:
+                        governor.record_exit(bar.ts, trade.pnl)
                         if pos.signal_id:
                             self.ledger.write(build_terminal_update(
                                 pos.signal_id, pos, trade,

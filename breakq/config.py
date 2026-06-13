@@ -41,6 +41,18 @@ class RiskConfig:
     qty_step: float = 0.0               # round qty down to this step (0 = no rounding)
     min_score: float = 55.0             # minimum composite score to act on
     allow_short: bool = True
+    # ── correlation-aware portfolio heat governor (off by default) ──
+    # Caps effective heat H = sqrt(w' C w): the correlation-adjusted sum of open
+    # risk.  Blocks a new entry that would push correlated same-direction heat
+    # over the cap (the mechanism behind correlation-crash blow-ups).  See
+    # breakq/risk/governor.py.  0 = disabled (raw max_open_positions only).
+    max_portfolio_heat: float = 0.0     # cap on sqrt(w'Cw) as a fraction of equity
+    corr_lookback: int = 30             # trailing bars for the entry-time correlation matrix
+    corr_floor: float = 0.0             # floor off-diagonal correlations (conservative); 0 = raw
+    # Rolling-window realized-loss circuit breaker: pause NEW entries when the
+    # book takes a fast synchronized hit (a correlation crash materializing).
+    heat_brake_loss: float = 0.0        # 0 = off; pause entries when trailing realized loss > this fraction of equity
+    heat_brake_lookback: int = 42       # trailing bars for the realized-loss window (~1 week on 4h)
 
 
 @dataclass

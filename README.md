@@ -145,6 +145,40 @@ Stop = entry -/+ `stop_atr_mult` x ATR(14) (default 2.0). Targets at 1R / 2R /
 3R of initial risk. Size = `risk_per_trade` of equity (default 1%) divided by
 stop distance, capped at `max_position_pct` notional (default 25%).
 
+### Correlation-aware portfolio heat governor (`risk/governor.py`)
+
+Crypto majors are effectively *one correlation cluster*: in a crash, N
+same-direction positions are not N independent `risk_per_trade` bets but one
+~N x bet that stops out as a block. On 2021-2026 deep history every catastrophic
+week of the production combo was a full same-direction book (4-5 positions, ~0%
+win) entering a correlated reversal -- e.g. 2022-07-25 opened 10 trades at a 30%
+win rate for -$7.6k while the universe correlation was 0.81. On *average*,
+correlated concurrency pays, so the fix caps correlation-adjusted **heat**, not
+the raw position count. Two causal, off-by-default controls:
+
+* **Heat cap** (`max_portfolio_heat`). A new entry is admitted only if the
+  resulting effective heat `H = sqrt(w' C w)` stays within the cap, where `w` is
+  the signed risk-fraction vector of the book (plus candidate) and `C` is the
+  trailing return-correlation matrix (bars *before* the entry). `H` is additive
+  for a fully-correlated same-direction book, shrinks toward `sqrt(sum w^2)` when
+  uncorrelated, and falls further when opposing directions hedge -- so it blocks
+  a 5th correlated long but admits an uncorrelated name or an offsetting short.
+* **Realized-loss circuit breaker** (`heat_brake_loss`). The crash also plays
+  out as churn (the named weeks re-open ~10 trades). When the book takes a fast
+  synchronized hit -- realized losses over the trailing `heat_brake_lookback`
+  bars exceed the threshold -- new entries pause until the window rolls past.
+  Unlike a trailing-peak drawdown gate (which would block an entire bear), it
+  fires only on *fast* losses and is direction-agnostic, catching both long
+  dumps and short squeezes.
+
+Effect (`scripts/validate_heat_system.py`): on 2021-2026 deep history the
+governor cuts the worst week -$30.8k -> -$12.8k (-58%), max drawdown
+-20.4% -> -15.4% (-25%), the 2022-07 crash week -49%, and *lifts* full Sharpe
+1.59 -> 1.65 -- while the validated 2023-2026 window still clears
+PF > 1.5 / Sharpe > 1.0 in both regimes (drawdown -14.1% -> -12.4%). The lower
+total return is the explicit cost of crash insurance; risk-adjusted it holds or
+improves.
+
 ## Execution simulator (paper broker)
 
 Conservative, gap-aware bar fill model, in strict order per bar:
@@ -187,12 +221,13 @@ breakq/
   signals/             features, 3 strategies, regime classifier, scoring, RS
   fundamentals/        news sentiment + event-calendar filter (optional gate)
   risk/sizing.py       ATR levels + fixed-fractional sizing
+  risk/governor.py     correlation-aware portfolio heat cap + crash breaker
   execution/           portfolio accounting + bar-fill simulator
   backtest/            event-driven portfolio backtester + metrics
   engine/              live scanner + persistent paper trader
   store/db.py          SQLite: signals, trades, positions, kv state
   alerts/notify.py     rich console / JSONL / webhook sinks
-tests/                 140 tests incl. no-lookahead and accounting identities
+tests/                 149 tests incl. no-lookahead and accounting identities
 ```
 
 ## Configuration

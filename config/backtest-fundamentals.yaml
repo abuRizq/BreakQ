@@ -15,6 +15,28 @@ risk:
   max_open_positions: 5
   min_score: 55.0
   allow_short: true
+  # ── Correlation-aware portfolio heat governor (breakq/risk/governor.py) ──
+  # Crypto majors are ~one correlation cluster: in a crash N same-direction
+  # positions behave as one ~N% bet and stop out together. On 2021-2026 deep
+  # history every catastrophic week of this combo was a full same-direction book
+  # (4-5 positions, ~0% win) hitting a correlated reversal -- e.g. 2022-07-25:
+  # 10 trades, 30% win, -$7.6k, universe corr 0.81. On AVERAGE correlated
+  # concurrency pays, so we cap correlation-adjusted HEAT, not the raw count.
+  max_portfolio_heat: 0.03      # cap on H=sqrt(w'Cw): correlation-adjusted open risk
+  corr_lookback: 30             # trailing bars for the entry-time correlation matrix
+  corr_floor: 0.0               # floor off-diagonal corr (conservative); 0 = raw
+  # Rolling realized-loss circuit breaker: the crash also plays out as churn
+  # (the named weeks re-open ~10 trades). Pause NEW entries after a fast
+  # synchronized hit; auto-release once the window rolls past. Direction-agnostic
+  # (catches long dumps AND short squeezes); causal (realized PnL only).
+  heat_brake_loss: 0.03         # pause entries when trailing realized loss > 3% of equity
+  heat_brake_lookback: 42       # realized-loss window (~1 week on 4h)
+  # Effect (scripts/validate_heat_system.py): on 2021-2026 deep history the
+  # governor cuts the WORST week -$30.8k->-$12.8k (-58%), max DD -20.4%->-15.4%
+  # (-25%), the named 2022-07 week -$7.6k->-$3.9k (-49%), and LIFTS full Sharpe
+  # 1.59->1.65 -- while the validated 2023-2026 window still clears PF>1.5/SH>1.0
+  # in BOTH regimes (DD -14.1%->-12.4%). The lower total return is the explicit
+  # cost of crash insurance; risk-adjusted (Sharpe/DD) it holds or improves.
 
 execution:
   slippage_bps: 5.0
