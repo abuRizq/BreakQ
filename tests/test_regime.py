@@ -45,6 +45,37 @@ def test_tight_gate_is_restrictive():
     assert tight < inert
 
 
+def _mixed_efficiency_df(n=600, seed=0):
+    """A drift+noise series whose rolling efficiency ratio spans ~0.1-0.7, so the
+    0.25 / 0.40 / 0.50 floors actually differ (a clean trend has er~=1, chop ~0)."""
+    rng = np.random.default_rng(seed)
+    idx = pd.date_range("2024-01-01", periods=n, freq="4h", tz="UTC")
+    rets = rng.normal(0.0008, 0.02, n)
+    close = 100.0 * np.cumprod(1.0 + rets)
+    open_ = np.roll(close, 1); open_[0] = close[0]
+    high = np.maximum(open_, close) * 1.002
+    low = np.minimum(open_, close) * 0.998
+    volume = 1000.0 * (1.0 + rng.normal(0.0, 0.05, n)).clip(0.5)
+    return pd.DataFrame({"open": open_, "high": high, "low": low, "close": close,
+                         "volume": volume}, index=idx)
+
+
+def test_efficiency_floor_is_monotone():
+    """Structural invariant behind the momentum efficiency-floor fix: raising
+    er_min can only REMOVE admitted bars (the high floor is a subset of the low
+    floor). This is why a higher floor strictly tightens entry quality -- the
+    selection that fixed momentum's modern-regime whipsaw (er 0.25 -> 0.50)."""
+    fdf = enrich(_mixed_efficiency_df())
+    # gate on the efficiency floor only (ci/adx caps left inert) to isolate it
+    masks = {er: RegimeClassifier({"er_min": er}).trend_regime(fdf).iloc[60:]
+             for er in (0.25, 0.40, 0.50)}
+    # each higher floor is a strict subset of the lower floor
+    assert (masks[0.50] & ~masks[0.40]).sum() == 0  # nothing admitted only at 0.50
+    assert (masks[0.40] & ~masks[0.25]).sum() == 0
+    # and it is actually more selective, not vacuously equal
+    assert 0 < masks[0.50].sum() < masks[0.25].sum()
+
+
 def test_score_in_unit_interval():
     fdf = enrich(_trending_df())
     s = RegimeClassifier().score(fdf)

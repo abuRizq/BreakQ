@@ -67,7 +67,7 @@ def cfgfor(profile):
     mo["max_stack_atr"] = 99.0    # let the regime classifier own trend quality
     mo["trend_slope_bars"] = 0
     mo["regime_gate"] = True
-    mo["regime_er_min"] = 0.25
+    mo["regime_er_min"] = 0.50    # efficiency-floor fix (raised 0.25->0.50; see diagnose_momentum.py)
     mo["regime_er_max"] = 1.01
     mo["regime_ci_max"] = 42.0
     c.score_weights.update(W_BO)

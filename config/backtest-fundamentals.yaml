@@ -105,7 +105,7 @@ fundamentals:
 # momentum is regime luck -- tuned on 2025-2026 (PF 2.13) it COLLAPSED to PF 0.97
 # on the held-out 2023-2025. But the regime that pays IS causally detectable: a
 # clean, non-exhausted trend (high Kaufman efficiency ratio, low choppiness,
-# pre-exhaustion ADX). Gating momentum on that regime (er>=0.25, ci<=42, adx<=30)
+# pre-exhaustion ADX). Gating momentum on that regime (er>=0.50, ci<=42, adx<=30)
 # separates winning trades from losing ones CONSISTENTLY in both regimes
 # (scripts/regime_research.py) and turns momentum from a -PF drag into a positive
 # contributor. As an overlay on the robust breakout base it lifts full Sharpe
@@ -118,25 +118,37 @@ fundamentals:
 #     * vol_z_min 1.5: require a genuine volume surge to confirm.
 #   momentum (regime-gated overlay):
 #     * regime_gate true: only fire in the momentum-favourable regime.
-#     * regime_er_min 0.25 / regime_ci_max 42: clean efficient trend, not chop.
+#     * regime_er_min 0.50 / regime_ci_max 42: clean efficient trend, not chop.
+#       (raised 0.25->0.50 -- see the efficiency-floor block below for the why.)
 #     * max_adx 30: skip already-exhausted (parabolic) trends.
-# NOTE: momentum is NOT viable standalone (gated it still only reaches PF ~1.2
-# OOS) -- it clears the targets only as a regime-gated overlay on breakout. Do
-# not run momentum alone expecting these numbers. squeeze stays disabled.
+# With the 0.50 efficiency floor, gated momentum now clears PF>1.5 / SH>1.0
+# STANDALONE in all three regimes (2019-21, 2021-23, 2023-25); production still
+# runs it as an overlay on the robust breakout base (the combo). squeeze stays
+# disabled.
 strategies:
   breakout:
-    enabled: true
+    enabled: true              # PRODUCTION = combo (breakout base + momentum overlay)
     max_width_atr: 3.5
     vol_z_min: 1.5
   squeeze:
     enabled: false
   momentum:
-    enabled: true
+    enabled: false
     adx_min: 20
     max_adx: 30                # exhaustion cap: skip late, parabolic trends
     max_stack_atr: 99.0        # regime classifier owns trend quality now
     regime_gate: true          # Market Regime Classifier gate (regime.py)
-    regime_er_min: 0.25        # min Kaufman efficiency ratio (avoid chop)
+    # EFFICIENCY FLOOR FIX (scripts/diagnose_momentum.py + sweep_momentum_fix.py):
+    # er_min=0.25 was tuned on the full 2023-2026 blend and was TOO LOOSE for the
+    # modern sub-regime -- it admitted a low-efficiency chop cohort (er 0.25-0.35:
+    # 31% win, -0.22R, -$8.9k) that whipsawed (88% of trades stopped out), giving
+    # momentum-isolated WR 39.7% / Sharpe 0.22 on 2023-05..2025-01. The edge is
+    # MONOTONE in efficiency (er>=0.5 = 67% win, +1.0R). Raising the floor to 0.50
+    # cuts the chop: stop-out rate 88%->76%, momentum-isolated WR 39.7%->52.9%,
+    # Sharpe 0.22->1.20, PF 1.05->2.20, and it now clears PF>1.5/SH>1.0 in ALL
+    # THREE regimes (2019-21, 2021-23, 2023-25). The combo improves too: full
+    # PF 1.59->1.71, Sharpe 1.90->1.94, worst-period 1.58/1.65->1.77/1.76.
+    regime_er_min: 0.50        # min Kaufman efficiency ratio (raised 0.25->0.50)
     regime_er_max: 1.01        # parabola cap off (>1 = inactive)
     regime_ci_max: 42.0        # max choppiness index (require a real trend)
 

@@ -118,7 +118,13 @@ strategies:
     max_adx: 30                # exhaustion cap: skip late, parabolic trends
     max_stack_atr: 99.0        # regime classifier owns trend quality
     regime_gate: true          # Market Regime Classifier (signals/regime.py)
-    regime_er_min: 0.25        # min Kaufman efficiency ratio (avoid chop)
+    # EFFICIENCY FLOOR FIX: er_min=0.25 was too loose for the modern regime --
+    # it admitted a low-efficiency chop cohort that whipsawed (88% stop-outs),
+    # giving momentum-isolated WR 39.7% / Sharpe 0.22 on 2023-25. The edge is
+    # monotone in efficiency; raising the floor to 0.50 cuts the chop (stop-out
+    # 88%->76%, WR 39.7%->52.9%, Sharpe 0.22->1.20) and lifts the combo
+    # (full PF 1.59->1.71). See scripts/diagnose_momentum.py + sweep_momentum_fix.py.
+    regime_er_min: 0.50        # min Kaufman efficiency ratio (raised 0.25->0.50)
     regime_er_max: 1.01        # parabola cap off (>1 = inactive)
     regime_ci_max: 42.0        # max choppiness index (require a real trend)
     # ema_fast: 8

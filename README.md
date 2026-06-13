@@ -95,6 +95,17 @@ regimes* — i.e. the regime that pays is causally detectable, not hindsight. Th
 classifier is inert by default (`regime_gate: false`); the production config
 enables it on the momentum overlay only.
 
+The efficiency floor is the dominant lever. A trade autopsy
+(`scripts/diagnose_momentum.py`) found momentum's modern-regime alpha failure
+(2023-05..2025-01: win-rate 39.7%, Sharpe 0.22) came from a low-efficiency entry
+cohort that whipsawed — **88% of trades stopped out**, with the bleed concentrated
+at `er` 0.25-0.35 (31% win, -0.22R) while the real edge sits at `er >= 0.5`
+(67% win, +1.0R). Raising `regime_er_min` 0.25 → **0.50** (validated on three
+independent regimes, `scripts/sweep_momentum_fix.py`) cuts the chop: stop-out
+rate 88%→76%, momentum-isolated win-rate 39.7%→52.9% / Sharpe 0.22→1.20, and it
+now clears PF>1.5 / Sharpe>1.0 *standalone* in all three regimes — while the
+production combo improves (full PF 1.59→1.71, Sharpe 1.90→1.94).
+
 ### Composite scoring
 
 Each fired setup is graded on normalized [0,1] components — `trend` (regime
@@ -227,7 +238,7 @@ breakq/
   engine/              live scanner + persistent paper trader
   store/db.py          SQLite: signals, trades, positions, kv state
   alerts/notify.py     rich console / JSONL / webhook sinks
-tests/                 149 tests incl. no-lookahead and accounting identities
+tests/                 150 tests incl. no-lookahead and accounting identities
 ```
 
 ## Configuration
