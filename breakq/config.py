@@ -206,6 +206,105 @@ class QSIMConfig:
     significance: QSIMSignificanceConfig = field(default_factory=QSIMSignificanceConfig)
 
 
+# ── MOFP: Multi-Objective Fitness & Penalty Engine ──────────────────────────
+# A holistic "Health Supervisor" that defends against Metric Tunnel Vision
+# (Goodhart's Law): optimizing one headline number (returns / Sharpe) while
+# silently destroying other structural pillars (win rate, drawdown duration,
+# trade frequency).  MOFP blends GROWTH + CAPITAL-PROTECTION + OPERATIONAL-HEALTH
+# into one 0-100 fitness score, applies trade-off degradation penalties when
+# comparing an update against a baseline, and enforces absolute kill-switches
+# that zero the score regardless of PnL.  All defaults are conservative,
+# institutional-grade thresholds; tune via a `mofp:` block in YAML.  See
+# breakq/mofp/ for the implementation.
+@dataclass
+class MOFPWeightsConfig:
+    """Top-level weights of the three fitness categories (need not sum to 1;
+    they are renormalized).  Each category blends its own sub-metrics."""
+    growth: float = 0.35              # CAGR + profit factor
+    capital_protection: float = 0.35  # max-drawdown depth + drawdown duration
+    operational_health: float = 0.30  # win rate + avg R + trade frequency
+
+
+@dataclass
+class MOFPNormalizationConfig:
+    """Saturating thresholds that map each raw metric onto a [0, 1] sub-score,
+    plus the within-category sub-weights.  A metric at/above its *target*
+    scores 1.0; at/below its *floor* scores 0.0 (linear ramp between)."""
+    # Growth
+    cagr_floor: float = 0.0          # 0% CAGR -> 0.0
+    cagr_target: float = 0.50        # +50%/yr -> 1.0
+    pf_floor: float = 1.0            # breakeven PF -> 0.0
+    pf_target: float = 2.0           # PF 2.0 -> 1.0
+    w_cagr: float = 0.5
+    w_pf: float = 0.5
+    # Capital protection (lower is better -> inverted ramp)
+    max_dd_good: float = 0.0         # 0% drawdown -> 1.0
+    max_dd_bad: float = 0.30         # 30% drawdown -> 0.0
+    dd_duration_good_frac: float = 0.0   # 0% of history underwater -> 1.0
+    dd_duration_bad_frac: float = 0.50   # 50%+ of history underwater -> 0.0
+    w_max_dd: float = 0.6
+    w_dd_duration: float = 0.4
+    # Operational health
+    win_rate_floor: float = 0.30     # 30% win rate -> 0.0
+    win_rate_target: float = 0.60    # 60% -> 1.0
+    avg_r_floor: float = 0.0         # 0R expectancy -> 0.0
+    avg_r_target: float = 0.50       # +0.5R -> 1.0
+    trade_freq_floor: float = 4.0    # <4 trades/yr -> 0.0 (extreme inactivity)
+    trade_freq_target: float = 24.0  # 24 trades/yr -> 1.0
+    trade_freq_hyper: float = 1500.0 # above this, soft over-trading decay
+    w_win_rate: float = 0.34
+    w_avg_r: float = 0.33
+    w_trade_freq: float = 0.33
+
+
+@dataclass
+class MOFPKillSwitchConfig:
+    """Absolute operational floors.  Violating ANY one forces the fitness score
+    to 0 and the status to NON_VIABLE, regardless of headline PnL / Sharpe."""
+    max_drawdown_limit: float = 0.40   # |max DD| > 40% -> non-viable (institutional ruin)
+    win_rate_floor: float = 0.25       # win rate < 25% -> psychologically untradeable
+    concentration_limit: float = 0.70  # one asset owns > 70% of positive PnL -> toxic
+    min_assets_for_concentration: int = 3  # concentration gate needs a real universe
+    min_profit_factor: float = 1.0     # PF <= 1 (loses money) -> non-viable
+
+
+@dataclass
+class MOFPPenaltyConfig:
+    """Trade-off Degradation (the Veto System).  When a *new* result is compared
+    against a *baseline*, each pillar that degrades beyond its tolerance accrues
+    a penalty; a degradation that coincides with a headline improvement (the
+    Goodhart signature) is amplified.  The aggregate penalty (0-1) discounts the
+    fitness score; crossing ``reject_threshold`` marks the update REJECTED."""
+    max_dd_worsen_tol: float = 0.15     # relative deepening of |max DD| allowed
+    dd_duration_worsen_tol: float = 0.25  # relative growth of drawdown duration allowed
+    win_rate_drop_tol: float = 0.05     # absolute win-rate drop allowed
+    avg_r_drop_tol: float = 0.10        # absolute avg-R drop allowed
+    profit_factor_drop_tol: float = 0.15  # relative PF drop allowed
+    trade_collapse_tol: float = 0.40    # relative drop in trade count allowed
+    concentration_rise_tol: float = 0.15  # absolute rise in top-asset PnL share allowed
+    goodhart_amplifier: float = 1.5     # multiplier when a pillar degrades AND headline improves
+    reject_threshold: float = 0.35      # aggregate penalty -> status REJECTED
+    # pillar weights (relative importance in the aggregate penalty)
+    w_max_dd: float = 1.0
+    w_dd_duration: float = 0.7
+    w_win_rate: float = 1.0
+    w_avg_r: float = 0.8
+    w_profit_factor: float = 1.0
+    w_trades: float = 0.7
+    w_concentration: float = 0.9
+
+
+@dataclass
+class MOFPConfig:
+    enabled: bool = True
+    healthy_floor: float = 70.0        # score >= this -> HEALTHY
+    acceptable_floor: float = 50.0     # score >= this -> ACCEPTABLE (else WEAK)
+    weights: MOFPWeightsConfig = field(default_factory=MOFPWeightsConfig)
+    normalization: MOFPNormalizationConfig = field(default_factory=MOFPNormalizationConfig)
+    kill_switch: MOFPKillSwitchConfig = field(default_factory=MOFPKillSwitchConfig)
+    penalty: MOFPPenaltyConfig = field(default_factory=MOFPPenaltyConfig)
+
+
 @dataclass
 class EngineConfig:
     risk: RiskConfig = field(default_factory=RiskConfig)
@@ -217,6 +316,7 @@ class EngineConfig:
     ledger: LedgerConfig = field(default_factory=LedgerConfig)
     fundamentals: FundamentalsConfig = field(default_factory=FundamentalsConfig)
     qsim: QSIMConfig = field(default_factory=QSIMConfig)
+    mofp: MOFPConfig = field(default_factory=MOFPConfig)
     strategies: dict = field(default_factory=lambda: {k: dict(v) for k, v in DEFAULT_STRATEGIES.items()})
     score_weights: dict = field(default_factory=lambda: dict(DEFAULT_SCORE_WEIGHTS))
 

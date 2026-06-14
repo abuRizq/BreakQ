@@ -398,6 +398,78 @@ def cmd_qsim(cfg: EngineConfig, args) -> int:
     return 1 if report.fragile else 0
 
 
+def _run_backtest(cfg: EngineConfig, args):
+    """Run a single backtest and return ``(result, data, provider)``.
+
+    Used by the MOFP fitness command, which needs the raw result object (not the
+    artifact tiers).  Streams nothing to disk (NullLedgerWriter).
+    """
+    strategies = build_strategies(cfg)
+    data, provider = _fetch_universe(cfg, args)
+    if not data:
+        return None, {}, provider
+    bt = Backtester(strategies, cfg, calendar=provider.calendar,
+                    ledger=NullLedgerWriter(), fundamentals=make_fundamentals(cfg))
+    result = bt.run(data, cfg.scan.timeframe)
+    return result, data, provider
+
+
+def cmd_fitness(cfg: EngineConfig, args) -> int:
+    """Run the MOFP Multi-Objective Fitness & Penalty Engine on the config.
+
+    Evaluates the current config's backtest for holistic viability (composite
+    fitness score + hard kill-switches).  With ``--baseline <config>`` it also
+    runs that config and applies the trade-off degradation veto (did the change
+    sacrifice a structural pillar to chase the headline metric?).
+
+    Exit code is 0 for HEALTHY / ACCEPTABLE / WEAK and 1 for NON_VIABLE /
+    REJECTED so it can gate a CI / promotion pipeline.
+    """
+    from .mofp import MOFPEngine, render_console, write_workspace
+
+    if not cfg.mofp.enabled:
+        console.print("[yellow]mofp.enabled is false in config; enabling for this run.[/yellow]")
+        cfg.mofp.enabled = True
+
+    console.print("[dim]Running candidate backtest for fitness evaluation...[/dim]")
+    result, data, provider = _run_backtest(cfg, args)
+    if result is None:
+        console.print("[red]no data available for any symbol[/red]")
+        return 1
+
+    baseline_result = None
+    if getattr(args, "baseline", None):
+        console.print(f"[dim]Running baseline config {args.baseline!r} for trade-off comparison...[/dim]")
+        base_cfg = load_config(args.baseline)
+        _apply_overrides(base_cfg, args)
+        baseline_result, _, _ = _run_backtest(base_cfg, args)
+        if baseline_result is None:
+            console.print("[yellow]baseline produced no data; evaluating candidate standalone.[/yellow]")
+
+    engine = MOFPEngine(cfg.mofp)
+    report = engine.evaluate(
+        result, baseline=baseline_result,
+        timeframe=cfg.scan.timeframe, calendar=provider.calendar,
+        label="candidate",
+        context={
+            "symbols": list(data.keys()),
+            "timeframe": cfg.scan.timeframe,
+            "strategies": sorted(k for k, v in cfg.strategies.items()
+                                 if (v or {}).get("enabled", True)),
+            "baseline_config": getattr(args, "baseline", None),
+        },
+    )
+
+    render_console(report, console)
+    out = write_workspace(report, cfg.paths.runs_dir)
+    arts = out["artifacts"]
+    console.print(f"\n[bold]mofp workspace[/bold] -> {out['root']}")
+    console.print(f"  [cyan]machine[/cyan] {arts['machine']['mofp']}")
+    console.print(f"  [cyan]agent[/cyan]   {arts['agent']['summary']}")
+    console.print(f"  [cyan]human[/cyan]   {arts['human']['report']}")
+    return 1 if (report.non_viable or report.rejected) else 0
+
+
 def cmd_news(cfg: EngineConfig, args) -> int:
     """Inspect the fundamental/news state of the configured universe."""
     fcfg = cfg.fundamentals
@@ -498,6 +570,18 @@ def main(argv: list[str] | None = None) -> int:
     p_qsim.add_argument("--end", metavar="YYYY-MM-DD",
                         help="evaluation end date (inclusive, UTC)")
 
+    p_fit = sub.add_parser(
+        "fitness", help="run the MOFP multi-objective fitness & penalty engine")
+    _add_common(p_fit)
+    p_fit.add_argument("--bars", type=int, help="history length in bars")
+    p_fit.add_argument("--no-cache", action="store_true", help="bypass the data cache")
+    p_fit.add_argument("--baseline", metavar="CONFIG",
+                       help="baseline YAML config to compare against (enables the trade-off veto)")
+    p_fit.add_argument("--start", metavar="YYYY-MM-DD",
+                       help="evaluation start date (inclusive, UTC)")
+    p_fit.add_argument("--end", metavar="YYYY-MM-DD",
+                       help="evaluation end date (inclusive, UTC)")
+
     p_news = sub.add_parser("news", help="inspect fundamental/news state per symbol")
     _add_common(p_news)
 
@@ -509,7 +593,8 @@ def main(argv: list[str] | None = None) -> int:
     _apply_overrides(cfg, args)
 
     handlers = {"scan": cmd_scan, "run": cmd_run, "paper": cmd_paper,
-                "backtest": cmd_backtest, "qsim": cmd_qsim, "news": cmd_news}
+                "backtest": cmd_backtest, "qsim": cmd_qsim, "fitness": cmd_fitness,
+                "news": cmd_news}
     return handlers[args.cmd](cfg, args)
 
 

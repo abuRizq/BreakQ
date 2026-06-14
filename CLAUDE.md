@@ -22,10 +22,12 @@ breakq backtest --config config/backtest-fundamentals.yaml   # the validated pro
 breakq backtest --provider synthetic --symbols ALPHA,BETA --bars 4000   # offline, deterministic
 breakq qsim --config config/backtest-fundamentals.yaml   # QSIM anti-overfitting matrix (see below)
 breakq qsim --config config/backtest-fundamentals.yaml --quick   # fast reduced-budget QSIM pass
+breakq fitness --config config/backtest-fundamentals.yaml   # MOFP multi-objective fitness/health verdict
+breakq fitness --config new.yaml --baseline config/backtest-fundamentals.yaml   # trade-off veto vs a baseline
 breakq news                                              # inspect fundamental/news state
 ```
 
-Tests (193 tests; pytest is configured in `pyproject.toml`, `testpaths=["tests"]`):
+Tests (216 tests; pytest is configured in `pyproject.toml`, `testpaths=["tests"]`):
 ```powershell
 .\.venv\Scripts\python -m pytest                         # full suite
 .\.venv\Scripts\python -m pytest tests/test_regime.py    # one file
@@ -76,6 +78,14 @@ The **Quantitative Stress-test & Structural Immunity Matrix** is a meta-analysis
 
 `QSIMMatrix` (`matrix.py`) runs the baseline once, then all four engines, and folds them into one overall verdict with a strict **worst-wins** rule (IMMUNE / CONDITIONAL / FRAGILE). `report.py` renders a rich console table and writes a `mode="qsim"` run workspace (`machine/qsim.json`, `agent/qsim_summary.json`, `human/qsim_report.md` + manifest, registered in `runs/index.jsonl`). Configured via the `qsim:` section (`QSIMConfig` and friends in `config.py`); `breakq qsim` exits non-zero on FRAGILE so it can gate CI. Because every engine runs through the production `Backtester`, QSIM speaks about the deployed strategy and preserves the no-lookahead invariant (strict bit-level causality stays covered by the signal tests). Validate the firewall itself with `scripts/validate_qsim.py` (must PASS the prod combo and FAIL a known drag).
 
+### MOFP — multi-objective fitness supervisor (`breakq/mofp/`)
+The **Multi-Objective Fitness & Penalty Engine** is the firewall against **Metric Tunnel Vision** (Goodhart's Law): an optimizer maxing one headline number (return/Sharpe) while silently wrecking other pillars (win rate, drawdown duration, trade frequency). Where QSIM asks *"is the edge real or curve-fit?"*, MOFP asks *"is the strategy holistically viable, or did we sacrifice a pillar to chase the target?"* It is a **pure evaluator** — `FitnessInputs.from_result` (`metrics.py`) distils any object exposing `.metrics`/`.trades`/`.equity` (a `BacktestResult` or QSIM `EvalResult`) into a decoupled view, so MOFP never re-implements or couples to the backtest engine. Three sub-systems:
+- **Composite Fitness Score 0–100** (`scoring.py`) — three weighted categories, each blended from normalized (saturating-ramp) sub-metrics so a strategy can only score highly by being *balanced*: **growth** (CAGR, profit factor), **capital protection** (max-drawdown depth, drawdown duration via `longest_drawdown_bars`), **operational health** (win rate, avg R, trade frequency — frequency punishes extreme inactivity and softly penalizes over-trading).
+- **Trade-off Degradation Penalties / the Veto System** (`penalties.py`) — given a *baseline* and a *new* result, scores how far each pillar degraded beyond tolerance; a degradation coinciding with a headline *improvement* (the Goodhart fingerprint) is amplified (`goodhart_amplifier`). The aggregate penalty (0–1) discounts the fitness score and flips the verdict to `REJECTED` past `reject_threshold`.
+- **Hard Kill-Switches / Operational Floors** (`killswitch.py`) — absolute gates (max-drawdown ruin, win-rate floor, toxic profit concentration — top-asset share of positive PnL, only applied with ≥`min_assets_for_concentration` assets — and net-unprofitability) that force the score to 0 / `NON_VIABLE` regardless of PnL.
+
+`MOFPEngine.evaluate` (`engine.py`) combines them with strict precedence (kill-switch → penalty discount → score band) into one explainable `FitnessReport` (status `NON_VIABLE`/`REJECTED`/`WEAK`/`ACCEPTABLE`/`HEALTHY` + 0–100 score + A–F grade + per-pillar rationale). `report.py` renders a console scorecard and a `mode="mofp"` run workspace (`machine/mofp.json`, `agent/mofp_summary.json`, `human/mofp_report.md` + manifest, registered in `runs/index.jsonl`). Configured via the `mofp:` section (`MOFPConfig` and friends in `config.py`); `breakq fitness` exits non-zero on `NON_VIABLE`/`REJECTED` so it can gate a promotion/CI pipeline (add `--baseline <cfg>` to enable the trade-off veto). Validate it with `scripts/validate_mofp.py` (must keep the prod combo viable, REJECT a Goodhart trade-off, and mark a toxic result NON_VIABLE).
+
 ### Configuration (`config.py`)
 Typed dataclasses (`EngineConfig` and friends) are the source of truth for defaults; `load_config(path)` deep-merges a YAML file over them. Unknown **config keys** log a warning and are ignored; unknown **strategy params** raise (see above). `strategies` and `score_weights` merge key-by-key.
 
@@ -92,7 +102,7 @@ Any change touching `signals/`, `risk/governor.py`, `fundamentals/`, or the back
 
 ## Research scripts (`scripts/`)
 
-`scripts/` are standalone research/validation programs (`sweep_*`, `validate_*`, `diagnose_*`, `regime_*`, `robust*`) — **not** part of the `breakq` package and not covered by the test suite. They are the workflow for OOS-validating any strategy/config change before it lands (e.g. `validate_regime_system.py`, `sweep_momentum_fix.py`, `validate_heat_system.py`). When you tune a parameter, find or write the matching script and confirm the edge holds across both independent regimes. `scripts/validate_qsim.py` validates the QSIM firewall end-to-end (it must PASS the production combo and FAIL a deliberately fragile config) — a good last gate after any strategy/config change.
+`scripts/` are standalone research/validation programs (`sweep_*`, `validate_*`, `diagnose_*`, `regime_*`, `robust*`) — **not** part of the `breakq` package and not covered by the test suite. They are the workflow for OOS-validating any strategy/config change before it lands (e.g. `validate_regime_system.py`, `sweep_momentum_fix.py`, `validate_heat_system.py`). When you tune a parameter, find or write the matching script and confirm the edge holds across both independent regimes. `scripts/validate_qsim.py` validates the QSIM firewall end-to-end (it must PASS the production combo and FAIL a deliberately fragile config) — a good last gate after any strategy/config change. `scripts/validate_mofp.py` does the same for the MOFP health supervisor (prod combo stays viable, a Goodhart trade-off is REJECTED, a toxic result is NON_VIABLE).
 
 ## Updating CLAUDE.md
 

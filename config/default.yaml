@@ -209,3 +209,69 @@ qsim:
     min_trades_per_leg: 20  # hard floor per strategy leg (catches thin overlays)
     alpha: 0.05             # significance level for the one-sided mean-R t-test
     bootstrap: 2000         # bootstrap resamples for the mean-R CI (0 = off)
+
+# ── MOFP: Multi-Objective Fitness & Penalty Engine ──────────────────────────
+# The "Health Supervisor". Defends against Metric Tunnel Vision (Goodhart's Law):
+# maximizing one headline number while silently wrecking other pillars. Blends
+# GROWTH + CAPITAL-PROTECTION + OPERATIONAL-HEALTH into a 0-100 fitness score,
+# penalizes unbalanced trade-offs vs a baseline, and enforces absolute
+# kill-switches that zero the score regardless of PnL.  Run: `breakq fitness`
+# (add `--baseline other.yaml` to enable the trade-off veto).
+mofp:
+  enabled: true
+  healthy_floor: 70.0        # score >= this -> HEALTHY
+  acceptable_floor: 50.0     # score >= this -> ACCEPTABLE (else WEAK)
+  # Category weights (renormalized; need not sum to 1).
+  weights:
+    growth: 0.35
+    capital_protection: 0.35
+    operational_health: 0.30
+  # Saturating thresholds: a metric at/above target scores 1.0, at/below floor 0.0.
+  normalization:
+    cagr_floor: 0.0
+    cagr_target: 0.50
+    pf_floor: 1.0
+    pf_target: 2.0
+    w_cagr: 0.5
+    w_pf: 0.5
+    max_dd_good: 0.0          # 0% drawdown -> 1.0
+    max_dd_bad: 0.30          # 30% drawdown -> 0.0
+    dd_duration_good_frac: 0.0
+    dd_duration_bad_frac: 0.50   # 50%+ of history underwater -> 0.0
+    w_max_dd: 0.6
+    w_dd_duration: 0.4
+    win_rate_floor: 0.30
+    win_rate_target: 0.60
+    avg_r_floor: 0.0
+    avg_r_target: 0.50
+    trade_freq_floor: 4.0     # <4 trades/yr -> 0.0 (extreme inactivity)
+    trade_freq_target: 24.0
+    trade_freq_hyper: 1500.0  # above this, soft over-trading decay
+    w_win_rate: 0.34
+    w_avg_r: 0.33
+    w_trade_freq: 0.33
+  # Hard kill-switches: violating ANY one forces score 0 / NON_VIABLE.
+  kill_switch:
+    max_drawdown_limit: 0.40        # |max DD| > 40% -> ruin
+    win_rate_floor: 0.25            # win rate < 25% -> untradeable
+    concentration_limit: 0.70       # one asset > 70% of positive PnL -> toxic
+    min_assets_for_concentration: 3 # concentration gate needs a real universe
+    min_profit_factor: 1.0          # PF <= 1 (loses money) -> non-viable
+  # Trade-off degradation veto (only active with --baseline).
+  penalty:
+    max_dd_worsen_tol: 0.15         # relative deepening of |max DD| allowed
+    dd_duration_worsen_tol: 0.25
+    win_rate_drop_tol: 0.05         # absolute
+    avg_r_drop_tol: 0.10            # absolute R
+    profit_factor_drop_tol: 0.15    # relative
+    trade_collapse_tol: 0.40        # relative drop in trade count
+    concentration_rise_tol: 0.15    # absolute rise in top-asset PnL share
+    goodhart_amplifier: 1.5         # multiplier when a pillar degrades AND headline improves
+    reject_threshold: 0.35          # aggregate penalty -> REJECTED
+    w_max_dd: 1.0
+    w_dd_duration: 0.7
+    w_win_rate: 1.0
+    w_avg_r: 0.8
+    w_profit_factor: 1.0
+    w_trades: 0.7
+    w_concentration: 0.9
