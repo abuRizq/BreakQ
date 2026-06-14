@@ -66,6 +66,16 @@ while the Bollinger Bands sit fully inside the Keltner Channel (volatility
 compression). After a minimum compression duration, the first bar that
 releases the squeeze fires in the direction of an expanding momentum
 oscillator (rolling linear regression of close minus a Donchian/SMA midline).
+Like raw momentum, the *raw* release is a drag (full PF 1.22 / Sharpe 0.45) —
+a trade autopsy showed it bleeds via two cohorts that are causally detectable
+*at the release bar*: weak-thrust releases (false breakouts) and releases into
+chop. Two quality gates fix it — a **release-thrust floor** (`mom_atr_min`,
+require real momentum at release) and a **choppiness band** (`ci_min`/`ci_max`:
+fire only when a consolidation is breaking into a *fresh* trend, since win-rate
+is a hump in the choppiness index, not a floor). Counter-intuitively, requiring
+a *longer* squeeze hurts — the freshest releases are the edge. Tuned, squeeze is
+an accretive 3rd overlay leg on the combo (Sharpe 1.94 → 2.00 at unchanged
+drawdown; see Sample results).
 
 **3. `momentum` — EMA-stack pullback continuation.** Requires the trend stack
 (EMA8 > EMA21 > EMA50, price above EMA200), ADX >= 20, a recent pullback that
@@ -238,7 +248,7 @@ breakq/
   engine/              live scanner + persistent paper trader
   store/db.py          SQLite: signals, trades, positions, kv state
   alerts/notify.py     rich console / JSONL / webhook sinks
-tests/                 150 tests incl. no-lookahead and accounting identities
+tests/                 170 tests incl. no-lookahead and accounting identities
 ```
 
 ## Configuration
@@ -251,12 +261,13 @@ validated — a typo in a param name fails loudly instead of being ignored.
 ## Sample results
 
 Real Binance 4h data, 10 majors, validated production defaults with full
-slippage + commissions. The production system is a **breakout base + a
-regime-gated momentum overlay**: tight pre-breakout bases (Donchian width <= 3.5
-ATR) confirmed by a volume surge (z >= 1.5), plus EMA-stack pullback continuation
-that only fires when the **Market Regime Classifier** reports a clean,
-non-exhausted trend. Wide stops (2.5 ATR), fat-tail exits (scale at 1.5R, run to
-5R, 2.5-ATR chandelier).
+slippage + commissions. The production system is a **3-way combo: a breakout
+base + a regime-gated momentum overlay + a quality-gated squeeze overlay**: tight
+pre-breakout bases (Donchian width <= 3.5 ATR) confirmed by a volume surge
+(z >= 1.5), plus EMA-stack pullback continuation that only fires when the
+**Market Regime Classifier** reports a clean, non-exhausted trend, plus volatility
+squeeze releases filtered by a release-thrust floor and a choppiness band. Wide
+stops (2.5 ATR), fat-tail exits (scale at 1.5R, run to 5R, 2.5-ATR chandelier).
 
 Both the base and the combo are validated **true out-of-sample** across two
 independent regimes — the robustness test that matters:
@@ -274,6 +285,15 @@ stays >= 1.59 with *any* single symbol removed, and both directions are
 profitable. Reproduce with `breakq backtest --config
 config/backtest-fundamentals.yaml`; full OOS / robustness breakdowns in
 `scripts/validate_regime_system.py` and `scripts/robust_regime_combo.py`.
+
+Adding the **quality-gated squeeze** as a 3rd leg is a clean accretive
+improvement. On 2019-2026 deep history (a longer window than the table above) it
+lifts the combo's full PF 1.71 → 1.74 and Sharpe 1.94 → 2.00, return +829% →
++934%, with **drawdown unchanged** (-16.4%) and worst-period Sharpe 1.76 → 1.87
+(PF 1.63) — i.e. more risk-adjusted return at no extra drawdown. The squeeze
+contributes ~3 trades/yr (56% win, +0.46R): low-frequency but a positive,
+diversifying overlay. Reproduce with `scripts/validate_squeeze_fix.py`
+(autopsy: `scripts/diagnose_squeeze.py`; gate sweep: `scripts/sweep_squeeze_fix.py`).
 
 > **Why the gate matters.** Ungated momentum is regime luck: tuned on 2025-2026
 > it hit PF 2.13 / Sharpe 2.09, but on the held-out 2023-2025 it *collapsed* to

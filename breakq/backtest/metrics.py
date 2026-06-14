@@ -70,3 +70,80 @@ def compute_metrics(equity: pd.Series, trades: list, bars_per_year: float) -> di
             "total_fees": 0.0, "avg_bars_held": float("nan"),
         })
     return out
+
+
+def drawdown_details(equity: pd.Series, top_n: int = 5) -> list[dict]:
+    """Return the top-N deepest drawdown episodes with timing information.
+
+    Each dict contains: start, trough, recovery (or None if unrecovered),
+    depth (negative fraction), duration_bars, recovery_bars.
+    """
+    if len(equity) < 2:
+        return []
+
+    cummax = equity.cummax()
+    dd = equity / cummax - 1.0
+
+    # Find drawdown episodes by tracking peak-to-trough-to-recovery spans.
+    episodes: list[dict] = []
+    in_dd = False
+    start_idx = None
+    trough_idx = None
+    trough_depth = 0.0
+
+    for i in range(len(dd)):
+        val = float(dd.iloc[i])
+        if val < 0 and not in_dd:
+            # Entering a drawdown
+            in_dd = True
+            start_idx = i - 1 if i > 0 else 0
+            trough_idx = i
+            trough_depth = val
+        elif val < 0 and in_dd:
+            if val < trough_depth:
+                trough_idx = i
+                trough_depth = val
+        elif val >= 0 and in_dd:
+            # Recovered
+            episodes.append({
+                "start": equity.index[start_idx],
+                "trough": equity.index[trough_idx],
+                "recovery": equity.index[i],
+                "depth": trough_depth,
+                "duration_bars": i - start_idx,
+                "recovery_bars": i - trough_idx,
+            })
+            in_dd = False
+
+    # Handle unrecovered drawdown at the end
+    if in_dd:
+        episodes.append({
+            "start": equity.index[start_idx],
+            "trough": equity.index[trough_idx],
+            "recovery": None,
+            "depth": trough_depth,
+            "duration_bars": len(equity) - 1 - start_idx,
+            "recovery_bars": None,
+        })
+
+    episodes.sort(key=lambda e: e["depth"])
+    return episodes[:top_n]
+
+
+def rolling_sharpe(equity: pd.Series, window: int, bars_per_year: float = 2190.0) -> pd.Series:
+    """Compute a rolling annualized Sharpe ratio over a bar window."""
+    rets = equity.pct_change().fillna(0.0)
+    roll_mean = rets.rolling(window, min_periods=window).mean()
+    roll_std = rets.rolling(window, min_periods=window).std(ddof=0)
+    sharpe = (roll_mean / roll_std.replace(0.0, float("nan"))) * math.sqrt(bars_per_year)
+    sharpe.name = "rolling_sharpe"
+    return sharpe
+
+
+def exposure_ratio(equity: pd.Series) -> float:
+    """Fraction of bars where equity is changing (positions are open)."""
+    if len(equity) < 2:
+        return 0.0
+    changes = equity.diff().fillna(0.0)
+    active = (changes != 0.0).sum()
+    return float(active) / (len(equity) - 1)

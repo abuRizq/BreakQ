@@ -60,9 +60,11 @@ backtest:
 
 paths:
   db_path: data/breakq.db
-  output_dir: output
-  jsonl_path: output/signals.jsonl
+  runs_dir: runs              # backtest run workspaces: runs/<run_id>/{machine,agent,human}/
+  sessions_dir: sessions      # continuous live-mode logs (scan/run/paper)
+  jsonl_path: sessions/signals.jsonl
   cache_dir: .cache
+  output_dir: output          # legacy read-only fallback (pre-overhaul artifacts)
 
 alerts:
   console: true
@@ -71,7 +73,8 @@ alerts:
 
 ledger:
   enabled: true
-  path_template: "output/ledger/{mode}_{date}.jsonl"
+  # Live modes only; backtests write per-run to runs/<run_id>/machine/ledger.jsonl
+  path_template: "sessions/{mode}/ledger_{date}.jsonl"
   buffer_size: 100
   include_vetoed: true        # log signals that scored below min_score
   include_stale: false        # log signals with invalid ATR / warmup
@@ -105,7 +108,17 @@ strategies:
     # adx_min: 18
     # use_trend_filter: true
   squeeze:
-    enabled: false
+    enabled: true              # quality-gated 3rd overlay leg (accretive; see below)
+    # QUALITY GATES (scripts/diagnose_squeeze.py): the raw release drags
+    # (full PF 1.22 / SH 0.45). Two causal bleeds at the release bar -- weak
+    # thrust (false breakouts) and high/low choppiness (chop / move already ran).
+    # Tuned, squeeze is a clean accretive overlay (combo Sharpe 1.94->2.00, +105pp
+    # return, SAME drawdown). Full rationale in config/backtest-fundamentals.yaml.
+    mom_atr_min: 0.4           # min |release momentum| in ATRs (thrust floor)
+    ci_min: 40.0              # min choppiness (skip trends that already ran)
+    ci_max: 50.0             # max choppiness (skip chop / no follow-through)
+    # NB: do NOT raise min_squeeze_bars -- the freshest (6-8 bar) releases ARE
+    # the edge; "more stored energy" is a false thesis on this universe.
     # bb_n: 20
     # bb_k: 2.0
     # kc_n: 20

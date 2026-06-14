@@ -7,4 +7,4 @@ risk:
   min_score: 50.0
 paths:
   db_path: data/paper-demo.db
-  jsonl_path: output/paper-demo-signals.jsonl
+  jsonl_path: sessions/paper-demo-signals.jsonl

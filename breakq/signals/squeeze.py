@@ -5,12 +5,27 @@ compression). Fire on the first bar the squeeze releases after a minimum
 duration, in the direction of the momentum oscillator (rolling linear
 regression of price minus a Donchian/SMA midline), requiring the momentum
 to be expanding.
+
+Quality gates (added 2026-06-13; default-inert so legacy behavior and the
+no-lookahead tests are preserved). Trade autopsy on 2019-2026 deep history
+(scripts/diagnose_squeeze.py) showed the raw release fires too readily and
+bleeds via two cohorts, both causally detectable AT the release bar:
+  * WEAK-THRUST releases (momentum < ~0.5 ATR at release) are false breakouts
+    -- 33% win, -0.12R; the edge is monotone in release thrust (mom 1-2 ATR =
+    58% win, +0.47R). `mom_atr_min` is the thrust floor.
+  * NO-FOLLOW-THROUGH releases fire into chop. Win-rate/avgR is a HUMP in the
+    choppiness index: ci 38-50 (consolidation breaking into a fresh trend) is
+    56% win / +0.39R and holds ~all the profit; ci > ~50 is 14% win / -0.74R;
+    ci < ~38 (the trend already ran) is break-even. `ci_min`/`ci_max` bound it.
+NB: raising `min_squeeze_bars` HURTS -- the freshest releases (6-8 bars) are the
+edge; "more stored energy" is a false thesis on this universe. Leave it at 6.
 """
 from __future__ import annotations
 
 import pandas as pd
 
-from ..indicators import bollinger, donchian, keltner, linreg_endpoint, sma, streak_true
+from ..indicators import (bollinger, choppiness_index, donchian, keltner,
+                          linreg_endpoint, sma, streak_true)
 from .base import Strategy, clip01, nz, sig01
 
 
@@ -24,6 +39,11 @@ class SqueezeBreakout(Strategy):
         "mom_n": 20,
         "min_squeeze_bars": 6,
         "use_trend_filter": False,
+        # quality gates -- default-inert (see module docstring)
+        "mom_atr_min": 0.0,    # min |momentum| at release, in ATRs (thrust floor)
+        "ci_n": 14,            # choppiness-index lookback
+        "ci_min": 0.0,         # min choppiness at release (skip already-run trends)
+        "ci_max": 200.0,       # max choppiness at release (skip chop / no follow-through)
     }
 
     def compute(self, fdf: pd.DataFrame) -> tuple[pd.Series, pd.Series, pd.DataFrame]:
@@ -44,13 +64,21 @@ class SqueezeBreakout(Strategy):
         mom = linreg_endpoint(c - basis, mom_n)
         fdf["sq_mom"] = mom
 
+        # quality gates evaluated AT the release bar (strictly causal)
+        atr_v = fdf["atr"]
+        thrust_ok = mom.abs() >= float(p["mom_atr_min"]) * atr_v
+        ci = choppiness_index(h, l, c, int(p["ci_n"]))
+        fdf["sq_ci"] = ci
+        ci_ok = (ci >= float(p["ci_min"])) & (ci <= float(p["ci_max"]))
+        quality = thrust_ok & ci_ok
+
         released = (
             on.shift(1, fill_value=False)
             & ~on
             & (dur.shift(1).fillna(0) >= int(p["min_squeeze_bars"]))
         )
-        long_mask = released & (mom > 0) & (mom > mom.shift(1))
-        short_mask = released & (mom < 0) & (mom < mom.shift(1))
+        long_mask = released & (mom > 0) & (mom > mom.shift(1)) & quality
+        short_mask = released & (mom < 0) & (mom < mom.shift(1)) & quality
 
         if p["use_trend_filter"]:
             long_mask = long_mask & (c > fdf["ema_trend"])

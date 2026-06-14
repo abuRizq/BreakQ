@@ -10,7 +10,6 @@ from __future__ import annotations
 
 import argparse
 import logging
-import os
 import sys
 from datetime import datetime, timezone
 
@@ -20,6 +19,7 @@ from rich.table import Table
 
 from . import __version__
 from .alerts import build_notifier
+from .artifacts import RunWorkspace, finalize_backtest
 from .backtest import Backtester
 from .backtest.reports import generate_detailed_reports
 from .config import EngineConfig, load_config
@@ -209,7 +209,6 @@ def _parse_date(date_str: str | None, label: str) -> "pd.Timestamp | None":
 
 
 def cmd_backtest(cfg: EngineConfig, args) -> int:
-    import pandas as pd
     provider = make_provider(cfg.scan.provider, cfg)
     if cfg.scan.provider != "synthetic" and not args.no_cache:
         provider = CachedProvider(provider, cache_dir=cfg.paths.cache_dir)
@@ -252,9 +251,19 @@ def cmd_backtest(cfg: EngineConfig, args) -> int:
         console.print("[red]no data available for any symbol[/red]")
         return 1
 
+    # One self-contained workspace per run (machine / agent / human tiers).
+    # The ledger streams into the machine tier live, so it is created up front.
+    workspace = RunWorkspace(cfg.paths.runs_dir, mode="backtest")
+    if cfg.ledger.enabled:
+        ledger = LedgerWriter(
+            str(workspace.machine("ledger.jsonl")),
+            buffer_size=cfg.ledger.buffer_size,
+            compress_on_close=cfg.ledger.compress_on_close,
+        )
+    else:
+        ledger = NullLedgerWriter()
     bt = Backtester(strategies, cfg, calendar=provider.calendar,
-                    ledger=_make_ledger(cfg, "backtest"),
-                    fundamentals=make_fundamentals(cfg))
+                    ledger=ledger, fundamentals=make_fundamentals(cfg))
     result = bt.run(data, cfg.scan.timeframe)
     bt.ledger.close()
 
@@ -297,17 +306,22 @@ def cmd_backtest(cfg: EngineConfig, args) -> int:
     if getattr(args, "detailed", False):
         generate_detailed_reports(result, console)
 
-    os.makedirs(cfg.paths.output_dir, exist_ok=True)
-    stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
-    trades_path = os.path.join(cfg.paths.output_dir, f"backtest_trades_{stamp}.csv")
-    equity_path = os.path.join(cfg.paths.output_dir, f"backtest_equity_{stamp}.csv")
-    if result.trades:
-        import pandas as pd
-
-        pd.DataFrame([t.to_dict() for t in result.trades]).to_csv(trades_path, index=False)
-        console.print(f"trades  -> {os.path.abspath(trades_path)}")
-    result.equity.to_csv(equity_path)
-    console.print(f"equity  -> {os.path.abspath(equity_path)}")
+    # Route every artifact to its consumer tier and seal the run.
+    manifest = finalize_backtest(
+        workspace, result, cfg,
+        symbols=list(data.keys()),
+        timeframe=cfg.scan.timeframe,
+        strategies=[s.name for s in strategies],
+        ledger_path=workspace.machine("ledger.jsonl"),
+    )
+    arts = manifest["artifacts"]
+    console.print(f"\n[bold]run workspace[/bold] -> {workspace.root}")
+    console.print(f"  [cyan]machine[/cyan] (ML)  {', '.join(arts['machine'].values()) or '-'}")
+    console.print(f"  [cyan]agent[/cyan]   (LLM) {arts['agent'].get('summary', '-')}")
+    console.print(
+        f"  [cyan]human[/cyan]   (PM)  "
+        f"{arts['human'].get('report', '-')} | {arts['human'].get('dashboard', '-')}"
+    )
     return 0
 
 

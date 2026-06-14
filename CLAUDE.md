@@ -1,0 +1,84 @@
+# CLAUDE.md
+
+This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
+
+BreakQ is a quantitative trading **signal engine** (research/educational; execution is simulated only). It scans market data, fires scored breakout/momentum setups, and runs them through an event-driven portfolio backtester or a live paper trader. The README is the authoritative reference for the *strategy math* and the validated results; this file covers commands, architecture, and invariants.
+
+## Commands
+
+Setup (Windows / PowerShell):
+```powershell
+python -m venv .venv
+.\.venv\Scripts\python -m pip install -r requirements.txt
+.\.venv\Scripts\python -m pip install -e .   # optional: enables the `breakq` console command
+```
+
+Run the engine (`breakq <cmd>` and `python -m breakq <cmd>` are identical):
+```powershell
+breakq scan                                              # one scan of the universe
+breakq run --poll 300                                    # continuous scan loop
+breakq paper --config config/paper-demo.yaml             # live paper trading (state persists)
+breakq backtest --config config/backtest-fundamentals.yaml   # the validated production combo
+breakq backtest --provider synthetic --symbols ALPHA,BETA --bars 4000   # offline, deterministic
+breakq news                                              # inspect fundamental/news state
+```
+
+Tests (142 tests; pytest is configured in `pyproject.toml`, `testpaths=["tests"]`):
+```powershell
+.\.venv\Scripts\python -m pytest                         # full suite
+.\.venv\Scripts\python -m pytest tests/test_regime.py    # one file
+.\.venv\Scripts\python -m pytest tests/test_signals.py::test_no_lookahead_for_all_strategies   # one test
+```
+
+There is **no configured linter/formatter** (no ruff/black/flake8/mypy config). Match surrounding style.
+
+CLI flags override config for any run: `--provider`, `--symbols`, `--timeframe`, `--min-score`, `--bars`, `--equity`, `--start/--end` (YYYY-MM-DD), `--no-fundamentals`, `--no-cache`, `--detailed`.
+
+## Architecture
+
+### One shared signal pipeline (the core invariant)
+Live scanning and backtesting run the **exact same signal code path** — this is the central design guarantee and the reason results are trustworthy. The pipeline, in order:
+
+1. `signals/features.py::enrich(df)` — adds shared causal features (EMA-200 trend, ATR, ADX/DI, RSI, volume z-score, NATR rank, 63-bar risk-adjusted momentum) once per (symbol, frame).
+2. `Strategy.compute(fdf) -> (long_mask, short_mask, frame)` — vectorized boolean masks; `True` at bar *i* means the setup fired on the close of bar *i* using bars ≤ *i* only.
+3. `Strategy.components(fdf, i, direction)` — evaluated lazily only at fired bars; returns normalized [0,1] quality components.
+4. `signals/scoring.py::rs_rank` (cross-sectional relative strength across the universe) + `build_signal` → composite weighted score (0–100) + A/B/C/D grade.
+5. Gates: fundamental/news veto → `risk.min_score` cutoff → (live only) per-(symbol,strategy,direction) cooldown.
+
+`engine/scanner.py` evaluates **only the last closed bar** of each symbol and emits live signals. `backtest/engine.py` evaluates **every bar** (`_collect_signals`), then replays them through an event-driven portfolio loop. Same `enrich`, same `compute`, same `components`, same scoring.
+
+### Strategies (`signals/`)
+`Strategy` ABC in `signals/base.py`; concrete strategies register in `signals/__init__.py::REGISTRY` (`breakout`, `squeeze`, `momentum`). Constructor merges params over `DEFAULTS` and **raises on unknown param names** (typos fail loudly, not silently). Each adds its own prefixed columns to the frame.
+
+The **Market Regime Classifier** (`signals/regime.py`) is the project's key idea: raw momentum is "regime luck" (overfits one market regime), but the regime where trend-continuation pays *is* causally detectable (Kaufman efficiency ratio + choppiness index + an ADX exhaustion cap). `momentum` consumes it as an optional gate (`regime_gate: true`). Its defaults are **no-ops** so the classifier is inert until configured — this preserves legacy behavior and the no-lookahead tests.
+
+### Backtest event loop (`backtest/engine.py`)
+- A signal fired on close of bar *i* fills at the **open of bar i+1** with adverse slippage; the entry bar is then immediately managed (a stop can trigger the same bar). When stop and target both fall in one bar, the **stop is assumed to fill** (pessimistic).
+- Portfolio-level: `risk.max_open_positions` cap **plus** `risk/governor.py::PortfolioGovernor` (correlation-aware heat cap `H=sqrt(w'Cw)` + a rolling realized-loss circuit breaker). The governor is off by default (`max_portfolio_heat: 0`).
+- `_SymbolData` holds numpy arrays for hot-loop bar access.
+
+### Supporting subsystems
+- `execution/` — `Portfolio` (accounting) + `ExecutionSimulator` (gap-aware bar fills: stop → TP1 scale-out + breakeven → final target → chandelier trail).
+- `risk/sizing.py` — ATR stops (entry ∓ `stop_atr_mult`×ATR), R-multiple targets, fixed-fractional sizing capped at `max_position_pct`.
+- `data/` — `binance` (public, no key), `yahoo`, `synthetic` providers (`data/base.py::DataProvider` interface, optional `start`/`end` slicing). All return **closed bars only**; `CachedProvider` wraps them with a CSV cache for backtests.
+- `fundamentals/` — optional pre-trade gate (event-blackout calendar + recency-decayed news sentiment), **off by default**; pluggable news sources (`cryptocompare`/`file`/`none`).
+- `ledger/` — append-only buffered JSONL "analytical ledger" recording each signal's full lifecycle (`QUALIFIED`/`VETOED`/`BLOCKED_*`/`FILLED`/`TP1`/`TRAILING`/terminal) with a feature snapshot. **Distinct from** `store/db.py`, the SQLite store (signals, trades, positions, kv) that backs live dedup-cooldown and persistent paper-trader state.
+- `artifacts/` — output routing (**Separation of Consumption Concerns**; see `docs/output-architecture.md`). Each backtest is one self-contained workspace `runs/<run_id>/` with three consumer tiers: `machine/` (raw `trades.csv`/`equity.csv`/`ledger.jsonl` for ML), `agent/` (`summary.json`, ~4 KB compact telemetry for an LLM), `human/` (`report.md` + dependency-free `dashboard.html`). `manifest.json` snapshots the run + full config; `runs/index.jsonl`/`latest.json` give O(1) discovery. `RunWorkspace` owns the layout; `finalize_backtest` (called by `cmd_backtest`) writes all tiers; `BacktestAnalyzer.from_run(dir)` reads them back. **The ledger is now per-RUN** (`machine/ledger.jsonl`), not per-day. Live modes (scan/run/paper) stream to `sessions/` instead. Legacy flat `output/` is read-only fallback; migrate with `scripts/migrate_legacy_output.py`.
+
+### Configuration (`config.py`)
+Typed dataclasses (`EngineConfig` and friends) are the source of truth for defaults; `load_config(path)` deep-merges a YAML file over them. Unknown **config keys** log a warning and are ignored; unknown **strategy params** raise (see above). `strategies` and `score_weights` merge key-by-key.
+
+`config/backtest-fundamentals.yaml` is the **validated production config** (breakout base + regime-gated momentum overlay) and is heavily annotated with the OOS reasoning. `config/default.yaml` is the annotated full reference. Changing a strategy default or weight without re-validating across both held-out regimes is how this project gets fooled by overfitting — prefer config overrides for experiments.
+
+## Critical invariant: no lookahead
+
+Strict causality is non-negotiable and is enforced by tests, not convention:
+- Strategy masks at bar *i* use bars ≤ *i*. `test_signals.py::test_no_lookahead_for_all_strategies` scrambles future bars and asserts past signals are bit-identical; `test_regime.py`, `test_governor.py`, and `test_fundamentals.py` carry analogous scramble/future-leak assertions.
+- Donchian channels are shifted one bar (a breakout bar can't define its own level); entries execute one bar after the signal.
+- Providers drop the forming candle; event-calendar timestamps are published ex-ante so blackouts are causal.
+
+Any change touching `signals/`, `risk/governor.py`, `fundamentals/`, or the backtest fill logic must keep these tests green.
+
+## Research scripts (`scripts/`)
+
+`scripts/` are standalone research/validation programs (`sweep_*`, `validate_*`, `diagnose_*`, `regime_*`, `robust*`) — **not** part of the `breakq` package and not covered by the test suite. They are the workflow for OOS-validating any strategy/config change before it lands (e.g. `validate_regime_system.py`, `sweep_momentum_fix.py`, `validate_heat_system.py`). When you tune a parameter, find or write the matching script and confirm the edge holds across both independent regimes.

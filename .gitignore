@@ -8,6 +8,8 @@ dist/
 .cache/
 /data/
 output/
+runs/
+sessions/
 .pytest_cache/
 *.db
 *.jsonl

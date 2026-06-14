@@ -88,9 +88,17 @@ class BacktestConfig:
 @dataclass
 class PathsConfig:
     db_path: str = "data/breakq.db"
-    output_dir: str = "output"
-    jsonl_path: str = "output/signals.jsonl"
+    # ── Separation of Consumption Concerns (see breakq/artifacts) ──
+    # Each backtest run is a self-contained workspace under runs/<run_id>/ with
+    # machine/ (ML), agent/ (LLM) and human/ (PM) tiers.  Continuous live modes
+    # (scan/run/paper) stream into sessions/ instead — they have no discrete run.
+    runs_dir: str = "runs"
+    sessions_dir: str = "sessions"
+    jsonl_path: str = "sessions/signals.jsonl"   # live-alert sink
     cache_dir: str = ".cache"
+    # Legacy flat dump.  Production no longer writes here; retained only so the
+    # analyzer can still *read* pre-overhaul artifacts via a fallback path.
+    output_dir: str = "output"
 
 
 @dataclass
@@ -103,7 +111,11 @@ class AlertsConfig:
 @dataclass
 class LedgerConfig:
     enabled: bool = True
-    path_template: str = "output/ledger/{mode}_{date}.jsonl"
+    # Live modes (scan/run/paper) append to a per-day session ledger.  Backtests
+    # ignore this template entirely: their ledger is owned by the run workspace
+    # and written per-run to runs/<run_id>/machine/ledger.jsonl (no more per-day
+    # aggregation across unrelated runs).
+    path_template: str = "sessions/{mode}/ledger_{date}.jsonl"
     buffer_size: int = 100
     include_vetoed: bool = True     # log vetoed signals (score < min_score)
     include_stale: bool = False     # log stale signals (ATR invalid / warmup)
