@@ -112,10 +112,14 @@ strategies:
     # QUALITY GATES (scripts/diagnose_squeeze.py): the raw release drags
     # (full PF 1.22 / SH 0.45). Two causal bleeds at the release bar -- weak
     # thrust (false breakouts) and high/low choppiness (chop / move already ran).
-    # Tuned, squeeze is a clean accretive overlay (combo Sharpe 1.94->2.00, +105pp
-    # return, SAME drawdown). Full rationale in config/backtest-fundamentals.yaml.
+    # Tuned, squeeze is a clean accretive overlay (combo Sharpe 1.94->2.05, +177pp
+    # return, drawdown IMPROVED -16.4%->-15.4%). ci_min widened 40->39 by a
+    # combo-level sweep (scripts/sweep_squeeze_combo.py): the autopsy-flagged 39-40
+    # slice is high quality (squeeze leg +0.46R->+0.57R) and strictly dominant across
+    # both regimes, all 10 drop-one-symbol runs, and every half-year window.
+    # Full rationale in config/backtest-fundamentals.yaml.
     mom_atr_min: 0.4           # min |release momentum| in ATRs (thrust floor)
-    ci_min: 40.0              # min choppiness (skip trends that already ran)
+    ci_min: 39.0              # min choppiness (skip trends that already ran)
     ci_max: 50.0             # max choppiness (skip chop / no follow-through)
     # NB: do NOT raise min_squeeze_bars -- the freshest (6-8 bar) releases ARE
     # the edge; "more stored energy" is a false thesis on this universe.

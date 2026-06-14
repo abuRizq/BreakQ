@@ -104,13 +104,14 @@ fundamentals:
 #   profile (2019-2026 deep)        full PF/SH    ret     maxDD   worst-period
 #   breakout-only                   ~1.73/1.95    +214%   -11.4%  1.66/1.91 (P1/P2)
 #   breakout + regime momentum      1.71 / 1.94   +829%   -16.4%  1.63/1.76  PASS
-#   + quality-gated squeeze (PROD)  1.74 / 2.00   +934%   -16.4%  1.63/1.87  PASS
+#   + quality-gated squeeze (PROD)  1.76 / 2.05  +1006%   -15.4%  1.66/1.87  PASS
 #   (raw momentum, no gate)         1.06 / 0.40    drag    -      regime LUCK, fails
 #   (raw squeeze, no gates)         1.22 / 0.45    drag    -      1.19/0.41, fails
 #
 # Squeeze was DISABLED ("it drags") until the quality gates below; tuned, it is a
-# clean accretive 3rd leg (Sharpe 1.94->2.00, +105pp return, SAME drawdown,
-# worst-period Sharpe 1.76->1.87). See the SQUEEZE QUALITY block in `squeeze:`.
+# clean accretive 3rd leg (Sharpe 1.94->2.05, +177pp return, drawdown IMPROVED
+# -16.4%->-15.4%, worst-period Sharpe 1.76->1.87). See the SQUEEZE QUALITY block
+# in `squeeze:`. (ci_min widened 40->39 after a combo-level sweep -- see below.)
 #
 # The KEY is the Market Regime Classifier (breakq/signals/regime.py). RAW
 # momentum is regime luck -- tuned on 2025-2026 (PF 2.13) it COLLAPSED to PF 0.97
@@ -137,12 +138,12 @@ fundamentals:
 # as an overlay on the robust breakout base.
 #   squeeze (quality-gated overlay):
 #     * mom_atr_min 0.4: require real release thrust (cut false breakouts).
-#     * ci_min 40 / ci_max 50: fire only when a consolidation is breaking into a
+#     * ci_min 39 / ci_max 50: fire only when a consolidation is breaking into a
 #       FRESH trend, not into chop and not after the move already ran.
 # (Full why + numbers are in the SQUEEZE QUALITY block in `squeeze:` below.)
 strategies:
   breakout:
-    enabled: false               # PRODUCTION = 3-way combo (breakout + momentum + squeeze)
+    enabled: true                # PRODUCTION = 3-way combo: breakout base + momentum + squeeze
     max_width_atr: 3.5
     vol_z_min: 1.5
   squeeze:
@@ -153,22 +154,32 @@ strategies:
     # causal bleed cohorts, both detectable AT the release bar:
     #   * WEAK-THRUST releases (|momentum| < ~0.5 ATR) = false breakouts (33% win,
     #     -0.12R); the edge is monotone in release thrust (1-2 ATR = 58% win, +0.47R).
-    #   * NO-FOLLOW-THROUGH: win%/avgR is a HUMP in the choppiness index. ci 40-50
+    #   * NO-FOLLOW-THROUGH: win%/avgR is a HUMP in the choppiness index. ci 38-50
     #     (consolidation breaking into a FRESH trend) holds ~all the profit (56% win,
-    #     +0.39R); ci > 50 is chop (14% win, -0.74R); ci < 40 = the trend already ran
+    #     +0.39R); ci > 50 is chop (14% win, -0.74R); ci < 38 = the trend already ran
     #     (break-even dead weight). So we BAND choppiness, not just cap it.
     # NB: raising min_squeeze_bars HURTS (the 6-8 bar releases ARE the edge -- "more
     # stored energy" is a false thesis here); leave it at the default 6.
+    # ci_min 40->39 (scripts/sweep_squeeze_combo.py + validate_squeeze_combo_widen.py):
+    # the standalone sweep set ci_min=40, but standalone P2 carries only 5-9 trades --
+    # too thin to pick a band. Sweeping the gates INSIDE the live combo (~700 trades,
+    # meaningful worst-period) showed the autopsy-flagged 39-40 slice is high quality
+    # (the recovered squeeze trades run +0.46R->+0.57R, win 56%->59%). ci39-50 STRICTLY
+    # dominates ci40-50: combo Sharpe 2.00->2.05, DD -16.4%->-15.4%, worst-period PF
+    # 1.63->1.66, squeeze-leg pnl +$30.9k->+$49.8k. Robust under drop-one-symbol (WIDEN
+    # >= PROD for all 10 coins) and every half-year slice (gain concentrates in the
+    # BEAR 2022H2, SH 0.34->0.67 -- it helps where the book is weakest). 38 adds 2 more
+    # but lower-quality trades, so 39 is the edge of the monotone frontier, not "looser".
     # Effect: standalone full PF 1.22->2.43, Sharpe 0.45->1.07, DD -11.4%->-5.2%.
-    # As a 3rd combo leg it is ACCRETIVE: full PF 1.71->1.74, Sharpe 1.94->2.00,
-    # return +829%->+934%, drawdown UNCHANGED at -16.4%, worst-period Sharpe
+    # As a 3rd combo leg it is ACCRETIVE: full PF 1.71->1.76, Sharpe 1.94->2.05,
+    # return +829%->+1006%, drawdown IMPROVED -16.4%->-15.4%, worst-period Sharpe
     # 1.76->1.87 (validate: scripts/validate_squeeze_fix.py). Selected on the
-    # WORST of three independent regimes, monotone across the grid (anti-overfit).
+    # WORST of the two independent regimes, monotone across the grid (anti-overfit).
     mom_atr_min: 0.4            # min |release momentum| in ATRs (thrust / false-breakout floor)
-    ci_min: 40.0               # min choppiness at release (skip trends that already ran)
+    ci_min: 39.0               # min choppiness at release (skip trends that already ran)
     ci_max: 50.0               # max choppiness at release (skip chop / no follow-through)
   momentum:
-    enabled: false              # regime-gated momentum overlay (see EFFICIENCY FLOOR block)
+    enabled: true               # regime-gated momentum overlay (see EFFICIENCY FLOOR block)
     adx_min: 20
     max_adx: 30                # exhaustion cap: skip late, parabolic trends
     max_stack_atr: 99.0        # regime classifier owns trend quality now

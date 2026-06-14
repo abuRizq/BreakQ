@@ -68,7 +68,7 @@ The **Market Regime Classifier** (`signals/regime.py`) is the project's key idea
 ### Configuration (`config.py`)
 Typed dataclasses (`EngineConfig` and friends) are the source of truth for defaults; `load_config(path)` deep-merges a YAML file over them. Unknown **config keys** log a warning and are ignored; unknown **strategy params** raise (see above). `strategies` and `score_weights` merge key-by-key.
 
-`config/backtest-fundamentals.yaml` is the **validated production config** (breakout base + regime-gated momentum overlay) and is heavily annotated with the OOS reasoning. `config/default.yaml` is the annotated full reference. Changing a strategy default or weight without re-validating across both held-out regimes is how this project gets fooled by overfitting — prefer config overrides for experiments.
+`config/backtest-fundamentals.yaml` is the **validated production config** (3-way combo: breakout base + regime-gated momentum overlay + quality-gated squeeze overlay; all three `enabled: true`) and is heavily annotated with the OOS reasoning. `config/default.yaml` is the annotated full reference. Changing a strategy default or weight without re-validating across both held-out regimes is how this project gets fooled by overfitting — prefer config overrides for experiments.
 
 ## Critical invariant: no lookahead
 

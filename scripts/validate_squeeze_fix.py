@@ -40,8 +40,11 @@ PERIODS = {
     "PREVBULL 19-21": ("2019-05-01", "2021-01-29"),
 }
 
-# the tuned squeeze gates (scripts/sweep_squeeze_fix.py: monotone Pareto pick)
-SQ_TUNED = dict(mom_atr_min=0.4, ci_min=40.0, ci_max=50.0)
+# production squeeze gates (ci_min 40->39 by scripts/sweep_squeeze_combo.py)
+SQ_TUNED = dict(mom_atr_min=0.4, ci_min=39.0, ci_max=50.0)
+# a TRUE no-gate baseline (config now ships WITH the gates, so we must reset them
+# explicitly -- otherwise "baseline" silently re-runs the tuned config)
+NO_GATES = dict(mom_atr_min=0.0, ci_min=0.0, ci_max=200.0)
 
 
 def load_deep(cfg):
@@ -101,8 +104,8 @@ def main():
     print("\n" + "#" * 90)
     print("# 1) STANDALONE squeeze: baseline vs tuned, + choppiness-band robustness")
     print("#" * 90)
-    report("squeeze baseline (no gates)", squeeze_only, data, p1, p2)
-    report("squeeze TUNED (mom0.4, ci40-50)", lambda: squeeze_only(**SQ_TUNED), data, p1, p2)
+    report("squeeze baseline (no gates)", lambda: squeeze_only(**NO_GATES), data, p1, p2)
+    report("squeeze TUNED (mom0.4, ci39-50)", lambda: squeeze_only(**SQ_TUNED), data, p1, p2)
     # band robustness around the pick
     for band in [(40.0, 48.0), (42.0, 50.0), (40.0, 52.0), (38.0, 50.0)]:
         report(f"  band check mom0.4 ci{int(band[0])}-{int(band[1])}",
@@ -114,7 +117,7 @@ def main():
     print("#" * 90)
     base = report("combo2  breakout + regime-momentum (PRODUCTION)",
                   lambda: cfgfor("combo"), data, p1, p2)
-    three = report("combo3  + tuned squeeze (mom0.4, ci40-50)",
+    three = report("combo3  + tuned squeeze (mom0.4, ci39-50)",
                    lambda: combo3(**SQ_TUNED), data, p1, p2)
 
     print("\n  --- accretion check (combo3 vs combo2) ---")
