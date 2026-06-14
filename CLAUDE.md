@@ -27,7 +27,7 @@ breakq fitness --config new.yaml --baseline config/backtest-fundamentals.yaml   
 breakq news                                              # inspect fundamental/news state
 ```
 
-Tests (216 tests; pytest is configured in `pyproject.toml`, `testpaths=["tests"]`):
+Tests (230 tests; pytest is configured in `pyproject.toml`, `testpaths=["tests"]`):
 ```powershell
 .\.venv\Scripts\python -m pytest                         # full suite
 .\.venv\Scripts\python -m pytest tests/test_regime.py    # one file
@@ -59,10 +59,10 @@ The **Market Regime Classifier** (`signals/regime.py`) is the project's key idea
 ### Backtest event loop (`backtest/engine.py`)
 - A signal fired on close of bar *i* fills at the **open of bar i+1** with adverse slippage; the entry bar is then immediately managed (a stop can trigger the same bar). When stop and target both fall in one bar, the **stop is assumed to fill** (pessimistic).
 - Portfolio-level: `risk.max_open_positions` cap **plus** `risk/governor.py::PortfolioGovernor` (correlation-aware heat cap `H=sqrt(w'Cw)` + a rolling realized-loss circuit breaker). The governor is off by default (`max_portfolio_heat: 0`).
-- `_SymbolData` holds numpy arrays for hot-loop bar access.
+- `_SymbolData` holds numpy arrays for hot-loop bar access (incl. each symbol's median ATR, the TCA volatility-proxy denominator).
 
 ### Supporting subsystems
-- `execution/` — `Portfolio` (accounting) + `ExecutionSimulator` (gap-aware bar fills: stop → TP1 scale-out + breakeven → final target → chandelier trail).
+- `execution/` — `Portfolio` (accounting) + `ExecutionSimulator` (gap-aware bar fills: stop → TP1 scale-out + breakeven → final target → chandelier trail). Slippage is either the legacy static `slippage_bps` **or**, when `execution.tca.enabled`, the **TCA** model (`execution/tca.py::TCAModel`): an institutional Almgren-Chriss square-root market-impact estimate `impact_bps = gamma·vol_ratio·sqrt(participation)` (`vol_ratio = clip(ATR/median_ATR, vol_ratio_cap)`), a hard `max_participation_rate` ceiling that **REDUCEs** an oversized entry to a capacity-limited partial fill (rather than charging runaway slippage), and asymmetric costs — makers (limit/TP) pay a baseline spread and must strictly *pierce* the level, takers (stop/market) pay spread + full impact, and a stop gap pays impact × a *fixed* `gap_multiplier`. Order size is scaled to `simulated_capital` so capacity is stress-tested independently of the backtest's nominal equity. **Off by default** (legacy fills are bit-for-bit unchanged); the entry/exit impact bps and `partial_fill_reduction` flag are logged to the ledger. TCA's median-ATR denominator is a friction *calibration*, not part of the causal signal path, so the no-lookahead signal guarantees are unaffected.
 - `risk/sizing.py` — ATR stops (entry ∓ `stop_atr_mult`×ATR), R-multiple targets, fixed-fractional sizing capped at `max_position_pct`.
 - `data/` — `binance` (public, no key), `yahoo`, `synthetic` providers (`data/base.py::DataProvider` interface, optional `start`/`end` slicing). All return **closed bars only**; `CachedProvider` wraps them with a CSV cache for backtests.
 - `fundamentals/` — optional pre-trade gate (event-blackout calendar + recency-decayed news sentiment), **off by default**; pluggable news sources (`cryptocompare`/`file`/`none`).
@@ -102,7 +102,7 @@ Any change touching `signals/`, `risk/governor.py`, `fundamentals/`, or the back
 
 ## Research scripts (`scripts/`)
 
-`scripts/` are standalone research/validation programs (`sweep_*`, `validate_*`, `diagnose_*`, `regime_*`, `robust*`) — **not** part of the `breakq` package and not covered by the test suite. They are the workflow for OOS-validating any strategy/config change before it lands (e.g. `validate_regime_system.py`, `sweep_momentum_fix.py`, `validate_heat_system.py`). When you tune a parameter, find or write the matching script and confirm the edge holds across both independent regimes. `scripts/validate_qsim.py` validates the QSIM firewall end-to-end (it must PASS the production combo and FAIL a deliberately fragile config) — a good last gate after any strategy/config change. `scripts/validate_mofp.py` does the same for the MOFP health supervisor (prod combo stays viable, a Goodhart trade-off is REJECTED, a toxic result is NON_VIABLE).
+`scripts/` are standalone research/validation programs (`sweep_*`, `validate_*`, `diagnose_*`, `regime_*`, `robust*`) — **not** part of the `breakq` package and not covered by the test suite. They are the workflow for OOS-validating any strategy/config change before it lands (e.g. `validate_regime_system.py`, `sweep_momentum_fix.py`, `validate_heat_system.py`). When you tune a parameter, find or write the matching script and confirm the edge holds across both independent regimes. `scripts/validate_qsim.py` validates the QSIM firewall end-to-end (it must PASS the production combo and FAIL a deliberately fragile config) — a good last gate after any strategy/config change. `scripts/validate_mofp.py` does the same for the MOFP health supervisor (prod combo stays viable, a Goodhart trade-off is REJECTED, a toxic result is NON_VIABLE). `scripts/validate_tca.py` validates the TCA execution model (square-root concavity, bounded participation-capped slippage, asymmetric maker/taker/gap costs, and a finite/causal prod-combo run under TCA at an institutional AUM).
 
 ## Updating CLAUDE.md
 

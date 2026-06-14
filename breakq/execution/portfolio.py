@@ -55,7 +55,7 @@ class Portfolio:
         self.positions[pos.symbol] = pos
 
     def close_partial(self, pos: Position, qty: float, price: float,
-                      fee: float, ts, reason: str) -> Trade | None:
+                      fee: float, ts, reason: str, impact_bps: float = 0.0) -> Trade | None:
         """Close part (or all) of a position. Returns the completed Trade
         when the position is fully closed, else None."""
         qty = min(qty, pos.qty)
@@ -67,7 +67,8 @@ class Portfolio:
         pos.realized_gross += s * qty * (price - pos.entry_price)
         pos.fees_paid += fee
         pos.qty -= qty
-        pos.exits.append(ExitFill(ts=ts, price=price, qty=qty, reason=reason))
+        pos.exits.append(ExitFill(ts=ts, price=price, qty=qty, reason=reason,
+                                  impact_bps=float(impact_bps)))
         if pos.qty > _EPS:
             return None
 

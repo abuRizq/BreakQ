@@ -37,13 +37,26 @@ risk:
   heat_brake_lookback: 42     # realized-loss window for the breaker (~1 week on 4h)
 
 execution:
-  slippage_bps: 5.0           # adverse slippage on market/stop fills
+  slippage_bps: 5.0           # adverse slippage on market/stop fills (used when tca.enabled=false)
   commission_bps: 10.0        # per-side taker commission
   tp1_fraction: 0.5           # scale out 50% at the first target
   breakeven_after_tp1: true
   trail_atr_mult: 2.5         # tighter chandelier locks gains on runners
   trail_from_entry: false     # trail only after TP1 by default
   exit_at_final_target: true
+  # ── Transaction Cost Analysis (Almgren-Chriss market-impact model) ──
+  # OFF by default: the simulator keeps its static slippage_bps fill above.  Turn
+  # this on for an institutional-grade execution model (square-root market impact
+  # + participation ceilings + asymmetric maker/taker costs).  See breakq/execution/tca.py.
+  tca:
+    enabled: false            # engage the dynamic TCA model
+    gamma_constant: 0.2       # impact coefficient: impact_bps = gamma * vol_ratio * sqrt(participation)
+    vol_ratio_cap: 3.0        # clip current_ATR/median_ATR (so a news spike can't blow up impact)
+    simulated_capital: 0.0    # absolute AUM for order-size scaling; 0 = use the backtest's own notional
+    max_participation_rate: 0.10  # cap order at 10% of a bar's traded notional (REDUCE -> partial fill)
+    maker_spread_bps: 1.0     # baseline limit/take-profit (maker) cost
+    taker_spread_bps: 5.0     # baseline stop/market (taker) spread, added to the square-root impact
+    gap_multiplier: 2.0       # fixed (not exponential) penalty when a gap blows through a stop
 
 scan:
   provider: binance           # binance | yahoo | synthetic

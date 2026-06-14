@@ -150,17 +150,21 @@ class SizingSnapshot(TypedDict, total=False):
     notional: float
     position_pct: float
     fill_price: float
-    slippage_bps: float
+    slippage_bps: float          # configured static slippage (reference)
     commission_bps: float
     entry_fee: float
+    calculated_impact_bps: float # TCA square-root market-impact on the entry fill
+    applied_slippage_bps: float  # total adverse bps actually applied to the fill
+    partial_fill_reduction: bool # entry was capacity-capped (participation ceiling)
 
 
-class ExitFillRecord(TypedDict):
+class ExitFillRecord(TypedDict, total=False):
     ts: str
     price: float
     qty: float
     reason: str
     fee: float
+    impact_bps: float            # TCA market-impact charged on this exit
 
 
 class ExecutionOutcome(TypedDict, total=False):
@@ -177,6 +181,8 @@ class ExecutionOutcome(TypedDict, total=False):
     final_stop: float
     tp1_done: bool
     terminal_reason: str
+    entry_impact_bps: float      # TCA market-impact on the entry fill
+    avg_exit_impact_bps: float   # qty-weighted TCA market-impact across exits
 
 
 # ──────────────────────────────────────────────────────────────────

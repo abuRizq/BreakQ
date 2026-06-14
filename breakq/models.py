@@ -72,6 +72,7 @@ class ExitFill:
     price: float
     qty: float
     reason: str
+    impact_bps: float = 0.0  # TCA square-root market-impact charged on this exit
 
 
 @dataclass
@@ -98,6 +99,11 @@ class Position:
     exits: list = field(default_factory=list)
     signal_id: str = ""
     _trailing_emitted: bool = False  # internal: track if TRAILING update was written
+    # ── TCA execution telemetry (set by the simulator at entry) ──
+    entry_impact_bps: float = 0.0        # square-root market-impact on the entry fill
+    entry_slippage_bps: float = 0.0      # total adverse bps applied to the entry fill
+    entry_partial_reduction: bool = False  # entry was capacity-capped (partial fill)
+    tca_aum_scale: float = 1.0           # simulated_capital / entry equity (reused for exits)
 
     @property
     def sign(self) -> int:

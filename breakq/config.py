@@ -55,6 +55,32 @@ class RiskConfig:
     heat_brake_lookback: int = 42       # trailing bars for the realized-loss window (~1 week on 4h)
 
 
+# ── TCA: Transaction Cost Analysis (Almgren-Chriss market-impact model) ──────
+# An institutional execution model that replaces the naive static-slippage fill
+# with a concave (square-root law) market-impact estimate, hard participation
+# ceilings (capacity-aware partial fills, not runaway slippage), and asymmetric
+# maker/taker costs.  OFF by default: when ``enabled`` is false the simulator
+# keeps its legacy static-bps behaviour bit-for-bit (so the validated production
+# results and the no-lookahead tests are unchanged).  See breakq/execution/tca.py.
+@dataclass
+class TCAConfig:
+    enabled: bool = False               # engage the dynamic TCA model (else static slippage)
+    # ── Pillar 1: square-root law of market impact ──
+    gamma_constant: float = 0.2         # empirical impact coefficient (tuning knob)
+    vol_ratio_cap: float = 3.0          # clip current_ATR/median_ATR here (news-spike guard)
+    # Absolute order size = position notional * (simulated_capital / backtest equity).
+    # 0 => no AUM upscaling: use the backtest's own notional (a tiny book has ~no
+    # impact, which is correct).  Set this to a realistic institutional AUM to
+    # stress capacity regardless of the backtest's nominal initial_equity.
+    simulated_capital: float = 0.0
+    # ── Pillar 2: participation-rate ceiling ──
+    max_participation_rate: float = 0.10  # cap order as a fraction of the bar's traded notional
+    # ── Pillar 3: asymmetric maker/taker + capped gaps ──
+    maker_spread_bps: float = 1.0       # baseline limit/take-profit (maker) cost
+    taker_spread_bps: float = 5.0       # baseline stop/market (taker) spread, added to impact
+    gap_multiplier: float = 2.0         # fixed (NOT exponential) penalty when a gap blows a stop
+
+
 @dataclass
 class ExecutionConfig:
     slippage_bps: float = 5.0           # adverse slippage on market/stop fills
@@ -64,6 +90,7 @@ class ExecutionConfig:
     trail_atr_mult: float = 3.0         # chandelier trail distance in ATRs
     trail_from_entry: bool = False      # trail immediately vs. only after TP1
     exit_at_final_target: bool = True   # take remainder off at last R target
+    tca: TCAConfig = field(default_factory=TCAConfig)
 
 
 @dataclass

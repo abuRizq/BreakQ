@@ -240,6 +240,10 @@ def build_filled_update(signal_id: str, pos: Position, fill_price: float,
             "slippage_bps": float(exec_cfg.slippage_bps),
             "commission_bps": float(exec_cfg.commission_bps),
             "entry_fee": round(pos.fees_paid, 6),
+            # ── TCA execution telemetry ──
+            "calculated_impact_bps": round(float(getattr(pos, "entry_impact_bps", 0.0)), 4),
+            "applied_slippage_bps": round(float(getattr(pos, "entry_slippage_bps", exec_cfg.slippage_bps)), 4),
+            "partial_fill_reduction": bool(getattr(pos, "entry_partial_reduction", False)),
         },
     }
 
@@ -286,10 +290,15 @@ def build_terminal_update(signal_id: str, pos: Position, trade: Trade) -> dict:
             "qty": ef.qty,
             "reason": ef.reason,
             "fee": 0.0,  # per-exit fee not tracked; total in trade.fees
+            "impact_bps": round(float(getattr(ef, "impact_bps", 0.0)), 4),
         })
 
     exit_qty = sum(e["qty"] for e in exits)
     avg_exit = sum(e["price"] * e["qty"] for e in exits) / exit_qty if exit_qty > 0 else 0.0
+    # quantity-weighted average exit market impact (TCA)
+    avg_exit_impact = (
+        sum(e["impact_bps"] * e["qty"] for e in exits) / exit_qty if exit_qty > 0 else 0.0
+    )
 
     return {
         "meta": {
@@ -316,5 +325,7 @@ def build_terminal_update(signal_id: str, pos: Position, trade: Trade) -> dict:
             "final_stop": pos.stop,
             "tp1_done": pos.tp1_done,
             "terminal_reason": trade.reason,
+            "entry_impact_bps": round(float(getattr(pos, "entry_impact_bps", 0.0)), 4),
+            "avg_exit_impact_bps": round(avg_exit_impact, 4),
         },
     }

@@ -59,12 +59,19 @@ class _SymbolData:
         self.c = fdf["close"].to_numpy(dtype=float)
         self.v = fdf["volume"].to_numpy(dtype=float)
         self.atr = fdf["atr"].to_numpy(dtype=float)
+        # Median ATR over the available history — the TCA volatility proxy's
+        # denominator.  A scalar per symbol (not forward-looking for the relative
+        # *ratio*: it normalizes a current spike against the symbol's typical
+        # range; the impact cost is a friction estimate, never a trade signal).
+        med = float(np.nanmedian(self.atr)) if self.atr.size else float("nan")
+        self.median_atr = med
         self.pos = {ts: i for i, ts in enumerate(fdf.index)}
 
     def bar(self, i: int) -> BarView:
         return BarView(
             ts=self.index[i], open=self.o[i], high=self.h[i], low=self.l[i],
             close=self.c[i], volume=self.v[i], atr=self.atr[i],
+            median_atr=self.median_atr,
         )
 
 
@@ -216,7 +223,7 @@ class Backtester:
                     if (sym not in portfolio.positions
                             and len(portfolio.positions) < cfg.risk.max_open_positions
                             and heat_ok):
-                        pos = self.sim.open_from_signal(portfolio, sig, bar.open, ts, equity_now)
+                        pos = self.sim.open_from_signal(portfolio, sig, bar.open, ts, equity_now, bar)
                         if pos is None:
                             # HOOK 2: BLOCKED_SIZING
                             self.ledger.write(build_blocked_update(
@@ -225,10 +232,10 @@ class Backtester:
                             ))
                             dropped += 1
                         else:
-                            # HOOK 3: FILLED
+                            # HOOK 3: FILLED (entry_price already carries TCA/static slippage)
                             pos.signal_id = sig.signal_id
                             self.ledger.write(build_filled_update(
-                                sig.signal_id, pos, bar.open * (1.0 + sig.sign * self.sim.slip),
+                                sig.signal_id, pos, pos.entry_price,
                                 equity_now, cfg.execution, ts,
                             ))
                     else:
@@ -287,12 +294,16 @@ class Backtester:
                     continue
                 pending[sig.symbol] = sig
 
-        # liquidate whatever is still open at the last seen price
+        # liquidate whatever is still open at the last seen price (taker exit)
         if timeline:
             last_ts = timeline[-1]
             for sym, pos in list(portfolio.positions.items()):
-                px = last_price.get(sym, pos.entry_price) * (1.0 - pos.sign * self.sim.slip)
-                trade = portfolio.close_partial(pos, pos.qty, px, self.sim.fee(pos.qty * px), last_ts, "end_of_data")
+                ref = last_price.get(sym, pos.entry_price)
+                d = sd.get(sym)
+                last_bar = d.bar(d.pos[last_ts]) if d is not None and last_ts in d.pos else None
+                px, imp = self.sim.exit_fill(pos, ref, last_bar, pos.qty, liquidity="taker")
+                trade = portfolio.close_partial(pos, pos.qty, px, self.sim.fee(pos.qty * px),
+                                                last_ts, "end_of_data", imp)
                 if trade and pos.signal_id:
                     self.ledger.write(build_terminal_update(pos.signal_id, pos, trade))
             eq_vals[-1] = portfolio.equity(last_price)
