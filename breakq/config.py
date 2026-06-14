@@ -141,6 +141,71 @@ class FundamentalsConfig:
     cache_ttl_seconds: int = 300          # live news API cache per asset
 
 
+# ── QSIM: Quantitative Stress-test & Structural Immunity Matrix ──────────────
+# A firewall against illusory profits / curve-fitting.  Four engines (each a
+# dataclass below) run the *same* backtest pipeline under adversarial inputs and
+# emit a PASS / WARN / FAIL verdict.  All defaults are conservative,
+# institutional-grade thresholds; tune via a `qsim:` block in YAML.  See
+# breakq/qsim/ for the engine implementations.
+@dataclass
+class QSIMPerturbationConfig:
+    """Engine 1 — Parameter Perturbation (the Fragility Scanner / lucky-cell detector)."""
+    enabled: bool = True
+    noise: float = 0.10              # +/- relative perturbation envelope per param
+    samples: int = 32               # joint Monte-Carlo perturbations of the param vector
+    grid_points: int = 4            # per-parameter 1-D sensitivity scan points
+    metric: str = "sharpe"          # primary metric judged for the plateau
+    min_pass_rate: float = 0.70     # >= this fraction of perturbations must stay profitable
+    min_median_ratio: float = 0.55  # median(perturbed metric) / baseline must be >= this
+    max_cv: float = 0.60            # coefficient of variation cap (needle = high dispersion)
+    profit_sharpe_floor: float = 0.0  # a perturbation is "profitable" if sharpe > this ...
+    profit_pf_floor: float = 1.0      # ... and profit_factor > this
+    params: list = field(default_factory=list)  # [] = auto: every numeric scalar param of enabled strategies
+
+
+@dataclass
+class QSIMWalkForwardConfig:
+    """Engine 2 — Walk-Forward Degradation (the Lookahead / overfit detector)."""
+    enabled: bool = True
+    n_splits: int = 5               # number of sequential folds across the timeline
+    scheme: str = "anchored"        # anchored (expanding IS) | rolling (1:1 trailing IS)
+    metric: str = "sharpe"
+    min_wfe: float = 0.30           # walk-forward efficiency floor: mean(OOS)/mean(IS)
+    max_degradation: float = 0.75   # max mean fractional Sharpe drop IS->OOS before WARN
+    oos_sharpe_floor: float = 0.25  # OOS mean Sharpe hard floor (collapse => FAIL)
+    min_oos_trades: int = 5         # OOS windows with fewer trades are excluded as non-evaluable
+
+
+@dataclass
+class QSIMLeaveOneOutConfig:
+    """Engine 3 — Leave-One-Out Cross-Validation (the Asset-Bias Shield)."""
+    enabled: bool = True
+    max_pnl_share: float = 0.50     # max share of total positive PnL any single asset may own
+    min_remaining_pf: float = 1.0   # dropping any one asset must leave PF >= this
+    require_profitable_without_any: bool = True  # remaining book must stay net-positive
+
+
+@dataclass
+class QSIMSignificanceConfig:
+    """Engine 4 — Statistical Significance Gate (the Noise Filter)."""
+    enabled: bool = True
+    min_trades: int = 30            # hard floor on total trade count
+    min_trades_per_leg: int = 20    # hard floor per strategy leg (catches thin overlays)
+    alpha: float = 0.05             # significance level for the mean-R t-test
+    bootstrap: int = 2000           # bootstrap resamples for the Sharpe/mean-R CI (0 = off)
+
+
+@dataclass
+class QSIMConfig:
+    enabled: bool = True
+    seed: int = 7                   # RNG seed -> perturbation + bootstrap are reproducible
+    fail_fast: bool = False         # stop at the first FAIL instead of running every engine
+    perturbation: QSIMPerturbationConfig = field(default_factory=QSIMPerturbationConfig)
+    walkforward: QSIMWalkForwardConfig = field(default_factory=QSIMWalkForwardConfig)
+    leave_one_out: QSIMLeaveOneOutConfig = field(default_factory=QSIMLeaveOneOutConfig)
+    significance: QSIMSignificanceConfig = field(default_factory=QSIMSignificanceConfig)
+
+
 @dataclass
 class EngineConfig:
     risk: RiskConfig = field(default_factory=RiskConfig)
@@ -151,6 +216,7 @@ class EngineConfig:
     alerts: AlertsConfig = field(default_factory=AlertsConfig)
     ledger: LedgerConfig = field(default_factory=LedgerConfig)
     fundamentals: FundamentalsConfig = field(default_factory=FundamentalsConfig)
+    qsim: QSIMConfig = field(default_factory=QSIMConfig)
     strategies: dict = field(default_factory=lambda: {k: dict(v) for k, v in DEFAULT_STRATEGIES.items()})
     score_weights: dict = field(default_factory=lambda: dict(DEFAULT_SCORE_WEIGHTS))
 

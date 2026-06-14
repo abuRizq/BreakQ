@@ -20,10 +20,12 @@ breakq run --poll 300                                    # continuous scan loop
 breakq paper --config config/paper-demo.yaml             # live paper trading (state persists)
 breakq backtest --config config/backtest-fundamentals.yaml   # the validated production combo
 breakq backtest --provider synthetic --symbols ALPHA,BETA --bars 4000   # offline, deterministic
+breakq qsim --config config/backtest-fundamentals.yaml   # QSIM anti-overfitting matrix (see below)
+breakq qsim --config config/backtest-fundamentals.yaml --quick   # fast reduced-budget QSIM pass
 breakq news                                              # inspect fundamental/news state
 ```
 
-Tests (142 tests; pytest is configured in `pyproject.toml`, `testpaths=["tests"]`):
+Tests (193 tests; pytest is configured in `pyproject.toml`, `testpaths=["tests"]`):
 ```powershell
 .\.venv\Scripts\python -m pytest                         # full suite
 .\.venv\Scripts\python -m pytest tests/test_regime.py    # one file
@@ -65,6 +67,15 @@ The **Market Regime Classifier** (`signals/regime.py`) is the project's key idea
 - `ledger/` — append-only buffered JSONL "analytical ledger" recording each signal's full lifecycle (`QUALIFIED`/`VETOED`/`BLOCKED_*`/`FILLED`/`TP1`/`TRAILING`/terminal) with a feature snapshot. **Distinct from** `store/db.py`, the SQLite store (signals, trades, positions, kv) that backs live dedup-cooldown and persistent paper-trader state.
 - `artifacts/` — output routing (**Separation of Consumption Concerns**; see `docs/output-architecture.md`). Each backtest is one self-contained workspace `runs/<run_id>/` with three consumer tiers: `machine/` (raw `trades.csv`/`equity.csv`/`ledger.jsonl` for ML), `agent/` (`summary.json`, ~4 KB compact telemetry for an LLM), `human/` (`report.md` + dependency-free `dashboard.html`). `manifest.json` snapshots the run + full config; `runs/index.jsonl`/`latest.json` give O(1) discovery. `RunWorkspace` owns the layout; `finalize_backtest` (called by `cmd_backtest`) writes all tiers; `BacktestAnalyzer.from_run(dir)` reads them back. **The ledger is now per-RUN** (`machine/ledger.jsonl`), not per-day. Live modes (scan/run/paper) stream to `sessions/` instead. Legacy flat `output/` is read-only fallback; migrate with `scripts/migrate_legacy_output.py`.
 
+### QSIM — anti-overfitting firewall (`breakq/qsim/`)
+The **Quantitative Stress-test & Structural Immunity Matrix** is a meta-analysis that re-runs the **same** backtest pipeline under adversarial inputs to separate real edge from curve-fit luck. `QSIMHarness` (`harness.py`) is the single execution surface; each engine stresses exactly one input axis and returns an `EngineReport` (PASS/WARN/FAIL/SKIP + score + telemetry, in `result.py`):
+- **Parameter Perturbation** (`perturbation.py`, the Fragility Scanner) — jitters the *tuned* knobs ±noise (joint Monte-Carlo + per-param 1-D sweeps) and checks the edge sits on a robust plateau (high profitable-rate, low dispersion), not an over-fit needle. By default it probes only params *explicitly set* in `strategies:` (the real curve-fit surface; see `numeric_params`).
+- **Walk-Forward Degradation** (`walkforward.py`, the Lookahead Detector) — slices history into anchored/rolling folds, evaluates each IS window vs its immediately-following OOS window (re-run independently so no leak), and fails on OOS collapse or low walk-forward efficiency `WFE = mean(OOS)/mean(IS)`.
+- **Leave-One-Out** (`loo.py`, the Asset-Bias Shield) — drops each asset in turn; the alpha must survive every drop (remaining PF ≥ floor, net-positive) and no single asset may own more than `max_pnl_share` of total positive PnL (Herfindahl concentration).
+- **Statistical Significance** (`significance.py`, the Noise Filter) — hard trade-count floors (portfolio **and** per-leg, catching thin overlays), a one-sided t-test that mean R-multiple > 0, and a bootstrap CI. Reads the baseline trades; no re-run.
+
+`QSIMMatrix` (`matrix.py`) runs the baseline once, then all four engines, and folds them into one overall verdict with a strict **worst-wins** rule (IMMUNE / CONDITIONAL / FRAGILE). `report.py` renders a rich console table and writes a `mode="qsim"` run workspace (`machine/qsim.json`, `agent/qsim_summary.json`, `human/qsim_report.md` + manifest, registered in `runs/index.jsonl`). Configured via the `qsim:` section (`QSIMConfig` and friends in `config.py`); `breakq qsim` exits non-zero on FRAGILE so it can gate CI. Because every engine runs through the production `Backtester`, QSIM speaks about the deployed strategy and preserves the no-lookahead invariant (strict bit-level causality stays covered by the signal tests). Validate the firewall itself with `scripts/validate_qsim.py` (must PASS the prod combo and FAIL a known drag).
+
 ### Configuration (`config.py`)
 Typed dataclasses (`EngineConfig` and friends) are the source of truth for defaults; `load_config(path)` deep-merges a YAML file over them. Unknown **config keys** log a warning and are ignored; unknown **strategy params** raise (see above). `strategies` and `score_weights` merge key-by-key.
 
@@ -81,4 +92,8 @@ Any change touching `signals/`, `risk/governor.py`, `fundamentals/`, or the back
 
 ## Research scripts (`scripts/`)
 
-`scripts/` are standalone research/validation programs (`sweep_*`, `validate_*`, `diagnose_*`, `regime_*`, `robust*`) — **not** part of the `breakq` package and not covered by the test suite. They are the workflow for OOS-validating any strategy/config change before it lands (e.g. `validate_regime_system.py`, `sweep_momentum_fix.py`, `validate_heat_system.py`). When you tune a parameter, find or write the matching script and confirm the edge holds across both independent regimes.
+`scripts/` are standalone research/validation programs (`sweep_*`, `validate_*`, `diagnose_*`, `regime_*`, `robust*`) — **not** part of the `breakq` package and not covered by the test suite. They are the workflow for OOS-validating any strategy/config change before it lands (e.g. `validate_regime_system.py`, `sweep_momentum_fix.py`, `validate_heat_system.py`). When you tune a parameter, find or write the matching script and confirm the edge holds across both independent regimes. `scripts/validate_qsim.py` validates the QSIM firewall end-to-end (it must PASS the production combo and FAIL a deliberately fragile config) — a good last gate after any strategy/config change.
+
+## Updating CLAUDE.md
+
+**CRITICAL**: If you make any significant architectural changes, add new core features, introduce new scripts, or substantially alter the existing logic, you **MUST** update this `CLAUDE.md` file to reflect those changes. This file must always represent the current, accurate state of the codebase.

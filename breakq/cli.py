@@ -208,11 +208,16 @@ def _parse_date(date_str: str | None, label: str) -> "pd.Timestamp | None":
         raise SystemExit(f"Invalid {label} date {date_str!r}: {exc}") from exc
 
 
-def cmd_backtest(cfg: EngineConfig, args) -> int:
+def _fetch_universe(cfg: EngineConfig, args) -> tuple[dict, object]:
+    """Fetch OHLCV for the configured universe (shared by `backtest` and `qsim`).
+
+    Honours `--no-cache`, the synthetic provider, and optional start/end bounds.
+    Returns ``(data, provider)`` where *data* maps symbol -> DataFrame (symbols
+    without enough history are skipped).
+    """
     provider = make_provider(cfg.scan.provider, cfg)
-    if cfg.scan.provider != "synthetic" and not args.no_cache:
+    if cfg.scan.provider != "synthetic" and not getattr(args, "no_cache", False):
         provider = CachedProvider(provider, cache_dir=cfg.paths.cache_dir)
-    strategies = build_strategies(cfg)
 
     # Resolve optional date bounds
     start_ts = _parse_date(cfg.backtest.start_date, "start_date")
@@ -225,12 +230,12 @@ def cmd_backtest(cfg: EngineConfig, args) -> int:
             f"{start_ts.date() if start_ts else 'earliest'} -> "
             f"{end_ts.date() if end_ts else 'latest'}"
         )
-        log.info("date-range backtest: %s (fetch limit=%d)", range_desc, fetch_limit)
+        log.info("date-range run: %s (fetch limit=%d)", range_desc, fetch_limit)
     else:
         fetch_limit = cfg.backtest.bars
         start_ts = end_ts = None
 
-    data = {}
+    data: dict = {}
     for sym in cfg.scan.symbols:
         try:
             df = provider.fetch_ohlcv(
@@ -247,6 +252,12 @@ def cmd_backtest(cfg: EngineConfig, args) -> int:
             continue
         data[sym] = df
         log.info("%s: %d bars %s -> %s", sym, len(df), df.index[0].date(), df.index[-1].date())
+    return data, provider
+
+
+def cmd_backtest(cfg: EngineConfig, args) -> int:
+    strategies = build_strategies(cfg)
+    data, provider = _fetch_universe(cfg, args)
     if not data:
         console.print("[red]no data available for any symbol[/red]")
         return 1
@@ -323,6 +334,68 @@ def cmd_backtest(cfg: EngineConfig, args) -> int:
         f"{arts['human'].get('report', '-')} | {arts['human'].get('dashboard', '-')}"
     )
     return 0
+
+
+_QSIM_ENGINE_KEYS = ("perturbation", "walkforward", "leave_one_out", "significance")
+
+
+def cmd_qsim(cfg: EngineConfig, args) -> int:
+    """Run the QSIM anti-overfitting Structural Immunity Matrix on the config.
+
+    Exit code is 0 for IMMUNE / CONDITIONAL and 1 for FRAGILE so the matrix can
+    gate a CI pipeline.
+    """
+    from .qsim import QSIMHarness, QSIMMatrix, render_console, write_workspace
+
+    if not cfg.qsim.enabled:
+        console.print("[yellow]qsim.enabled is false in config; enabling for this run.[/yellow]")
+        cfg.qsim.enabled = True
+
+    # --quick: shrink the sample budget for a fast first pass.
+    if getattr(args, "quick", False):
+        cfg.qsim.perturbation.samples = min(cfg.qsim.perturbation.samples, 8)
+        cfg.qsim.perturbation.grid_points = 2
+        cfg.qsim.walkforward.n_splits = min(cfg.qsim.walkforward.n_splits, 4)
+        cfg.qsim.significance.bootstrap = min(cfg.qsim.significance.bootstrap, 500)
+        log.info("qsim: --quick reduced sample budget")
+
+    # --engines: restrict to a subset.
+    sel = getattr(args, "engines", None)
+    if sel and sel.strip().lower() != "all":
+        keys = {s.strip() for s in sel.split(",") if s.strip()}
+        unknown = keys - set(_QSIM_ENGINE_KEYS)
+        if unknown:
+            raise SystemExit(
+                f"unknown qsim engine(s) {sorted(unknown)}; "
+                f"choose from {', '.join(_QSIM_ENGINE_KEYS)}"
+            )
+        cfg.qsim.perturbation.enabled = "perturbation" in keys
+        cfg.qsim.walkforward.enabled = "walkforward" in keys
+        cfg.qsim.leave_one_out.enabled = "leave_one_out" in keys
+        cfg.qsim.significance.enabled = "significance" in keys
+
+    data, provider = _fetch_universe(cfg, args)
+    if not data:
+        console.print("[red]no data available for any symbol[/red]")
+        return 1
+
+    harness = QSIMHarness(cfg, data, timeframe=cfg.scan.timeframe,
+                          calendar=provider.calendar)
+    matrix = QSIMMatrix(harness, cfg)
+    console.print(
+        f"[dim]Running QSIM over {len(data)} assets x {harness.n_bars()} bars "
+        f"({cfg.scan.timeframe}); this runs many backtests and may take a few minutes...[/dim]"
+    )
+    report = matrix.run(progress=lambda stage: console.print(f"  [dim]- {stage}[/dim]"))
+
+    render_console(report, console)
+    out = write_workspace(report, cfg.paths.runs_dir)
+    arts = out["artifacts"]
+    console.print(f"\n[bold]qsim workspace[/bold] -> {out['root']}")
+    console.print(f"  [cyan]machine[/cyan] {arts['machine']['qsim']}")
+    console.print(f"  [cyan]agent[/cyan]   {arts['agent']['summary']}")
+    console.print(f"  [cyan]human[/cyan]   {arts['human']['report']}")
+    return 1 if report.fragile else 0
 
 
 def cmd_news(cfg: EngineConfig, args) -> int:
@@ -410,6 +483,21 @@ def main(argv: list[str] | None = None) -> int:
     p_bt.add_argument("--end", metavar="YYYY-MM-DD",
                       help="backtest end date (inclusive, UTC); overrides end_date in config")
 
+    p_qsim = sub.add_parser(
+        "qsim", help="run the QSIM anti-overfitting structural-immunity matrix")
+    _add_common(p_qsim)
+    p_qsim.add_argument("--bars", type=int, help="history length in bars")
+    p_qsim.add_argument("--no-cache", action="store_true", help="bypass the data cache")
+    p_qsim.add_argument("--quick", action="store_true",
+                        help="reduced sample budget for a fast pass")
+    p_qsim.add_argument("--engines",
+                        help="comma list of engines to run "
+                             "(perturbation,walkforward,leave_one_out,significance); default all")
+    p_qsim.add_argument("--start", metavar="YYYY-MM-DD",
+                        help="evaluation start date (inclusive, UTC)")
+    p_qsim.add_argument("--end", metavar="YYYY-MM-DD",
+                        help="evaluation end date (inclusive, UTC)")
+
     p_news = sub.add_parser("news", help="inspect fundamental/news state per symbol")
     _add_common(p_news)
 
@@ -421,7 +509,7 @@ def main(argv: list[str] | None = None) -> int:
     _apply_overrides(cfg, args)
 
     handlers = {"scan": cmd_scan, "run": cmd_run, "paper": cmd_paper,
-                "backtest": cmd_backtest, "news": cmd_news}
+                "backtest": cmd_backtest, "qsim": cmd_qsim, "news": cmd_news}
     return handlers[args.cmd](cfg, args)
 
 

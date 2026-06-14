@@ -157,3 +157,55 @@ score_weights:
   structure: 0.40
   rs: 0.00
   news: 0.0                   # weight of the sentiment component; needs fundamentals.enabled
+
+# ── QSIM: Quantitative Stress-test & Structural Immunity Matrix ──────────────
+# An anti-overfitting firewall (run with `breakq qsim --config <this file>`).
+# Four engines re-run the SAME backtest pipeline under adversarial inputs and
+# emit a PASS / WARN / FAIL verdict; the overall is the worst of the four
+# (IMMUNE / CONDITIONAL / FRAGILE). Defaults below are conservative,
+# institutional-grade thresholds. See breakq/qsim/ and scripts/validate_qsim.py.
+qsim:
+  enabled: true
+  seed: 7                     # RNG seed -> perturbation + bootstrap are reproducible
+  fail_fast: false            # stop at the first FAIL instead of running every engine
+  # 1) Parameter Perturbation (the Fragility Scanner / lucky-cell detector):
+  #    jitter the *tuned* knobs +/- noise and prove the edge sits on a plateau,
+  #    not an over-fit needle. By default it probes only params explicitly set in
+  #    `strategies:` (the real curve-fit surface), excluding off-sentinels.
+  perturbation:
+    enabled: true
+    noise: 0.10              # +/- relative perturbation envelope per param
+    samples: 32             # joint Monte-Carlo perturbations of the knob vector
+    grid_points: 4          # per-parameter 1-D sensitivity scan points
+    metric: sharpe
+    min_pass_rate: 0.70     # >= this fraction of perturbations must stay profitable
+    min_median_ratio: 0.55  # median(perturbed metric) / baseline floor
+    max_cv: 0.60            # coefficient-of-variation cap (needle = high dispersion)
+    # params: [vol_z_min, ci_min]   # optional allow-list; [] = auto (all tuned knobs)
+  # 2) Walk-Forward Degradation (the Lookahead / overfit detector): slice history
+  #    into folds, evaluate IS vs the immediately-following OOS window, measure
+  #    Sharpe degradation + walk-forward efficiency (mean OOS / mean IS).
+  walkforward:
+    enabled: true
+    n_splits: 5             # sequential folds across the timeline
+    scheme: anchored        # anchored (expanding IS) | rolling (1:1 trailing IS)
+    metric: sharpe
+    min_wfe: 0.30           # walk-forward efficiency floor; below => FAIL
+    max_degradation: 0.75   # max mean fractional Sharpe drop IS->OOS before WARN
+    oos_sharpe_floor: 0.25  # OOS mean Sharpe hard floor (collapse => FAIL)
+    min_oos_trades: 5       # folds thinner than this are excluded as non-evaluable
+  # 3) Leave-One-Out Cross-Validation (the Asset-Bias Shield): re-run dropping
+  #    each asset; the alpha must survive every drop and not be hijacked by one.
+  leave_one_out:
+    enabled: true
+    max_pnl_share: 0.50     # max share of total positive PnL any single asset may own
+    min_remaining_pf: 1.0   # dropping any asset must leave PF >= this
+    require_profitable_without_any: true
+  # 4) Statistical Significance Gate (the Noise Filter): reject thin samples and
+  #    insignificant edges, at the portfolio AND per-leg level.
+  significance:
+    enabled: true
+    min_trades: 30          # hard floor on total trade count
+    min_trades_per_leg: 20  # hard floor per strategy leg (catches thin overlays)
+    alpha: 0.05             # significance level for the one-sided mean-R t-test
+    bootstrap: 2000         # bootstrap resamples for the mean-R CI (0 = off)
