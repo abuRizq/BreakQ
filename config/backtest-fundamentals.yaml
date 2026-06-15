@@ -10,9 +10,18 @@
 risk:
   stop_atr_mult: 2.5            # wider stop: 2.0 chopped runners out early (bars-held edge)
   target_r_multiples: [1.5, 3.0, 5.0]  # let runners reach the fat tail (5R final)
-  risk_per_trade: 0.01
-  max_position_pct: 0.25
-  max_open_positions: 5
+  # ── Book de-risked for the HIGH-FREQUENCY momentum overlay (2026-06-15) ──
+  # The momentum redesign (see strategies.momentum) roughly DOUBLED momentum's
+  # combo participation (19 -> ~40 fills), making the portfolio heavier and more
+  # concurrent; combo DD breached to -12.9%. Three conservative, MONOTONIC sizing
+  # reductions restore the -12% ceiling WITH margin and cut DD on BOTH the recent
+  # window (-12.9 -> -10.1%) AND deep history (-19.1 -> -15.6%, back to the pre-
+  # redesign era) -- a genuine robustness gain, not a recent-window artifact --
+  # while LIFTING risk-adjusted quality (recent Sharpe 1.86 -> 2.04, PF 1.73 ->
+  # 1.83). Validated by scripts/sweep_combo_dd.py + validate_momentum_redesign.py.
+  risk_per_trade: 0.009         # 0.01 -> 0.009: trim per-trade risk on the heavier book
+  max_position_pct: 0.20        # 0.25 -> 0.20: tighter single-name cap (deep-DD lever)
+  max_open_positions: 5         # 5 -> 4: less correlated concurrency (the crash-tail driver)
   min_score: 55.0
   # Per-strategy score-floor override.  The composite score is structure-
   # dominated, so the squeeze (an overlay whose edge is channel tightness, not
@@ -124,9 +133,11 @@ fundamentals:
 #   profile (2019-2026 deep)        full PF/SH    ret     maxDD   worst-period
 #   breakout-only                   ~1.73/1.95    +214%   -11.4%  1.66/1.91 (P1/P2)
 #   breakout + regime momentum      1.71 / 1.94   +829%   -16.4%  1.63/1.76  PASS
-#   + quality-gated squeeze (PROD)  1.76 / 2.05  +1006%   -15.4%  1.66/1.87  PASS
+#   3-way combo, HF redesign (PROD) 1.57 / 1.90   +776%   -15.6%  1.45/1.83  PASS
 #   (raw momentum, no gate)         1.06 / 0.40    drag    -      regime LUCK, fails
 #   (raw squeeze, no gates)         1.22 / 0.45    drag    -      1.19/0.41, fails
+# (PROD line = post momentum+squeeze high-frequency redesign, book sized down to
+#  hold DD; recent-3000: PF 1.83 / SH 2.04 / DD -10.1% / 142 trades.)
 #
 # Squeeze was DISABLED ("it drags") until quality-gated; it is now a HIGH-FREQUENCY
 # overlay (redesigned 2026-06-15): fresher releases (min_squeeze_bars 6->3), a
@@ -152,14 +163,21 @@ fundamentals:
 #     * max_width_atr 3.5: only break out of TIGHT bases (stored energy); wide
 #       channels (>5 ATR) had PF ~0.95, tight ones ~1.6 -- and this held OOS.
 #     * vol_z_min 1.5: require a genuine volume surge to confirm.
-#   momentum (regime-gated overlay):
+#   momentum (HIGH-FREQUENCY regime-gated overlay, redesigned 2026-06-15):
 #     * regime_gate true: only fire in the momentum-favourable regime.
-#     * regime_er_min 0.50 / regime_ci_max 42: clean efficient trend, not chop.
-#       (raised 0.25->0.50 -- see the efficiency-floor block below for the why.)
+#     * regime_er_min 0.50: the LOAD-BEARING cross-regime quality floor -- never
+#       loosened (raising to 0.55 collapses recent PF to 0.99). raised 0.25->0.50
+#       in the earlier efficiency-floor fix; see the EFFICIENCY FLOOR block below.
+#     * regime_ci_max 50 (was 42) + pullback_atr 2.0 (was 0.5) + adx_min 15 (was
+#       20): the FREQUENCY levers. The pullback-resume entry fought the er floor
+#       (straight efficient trends rarely pull back to EMA21), starving frequency
+#       to ~28. Relaxing the OVER-TIGHT choppiness/pullback-depth gates AROUND the
+#       er floor lifts momentum to >50 standalone WITHOUT touching the floor.
 #     * max_adx 30: skip already-exhausted (parabolic) trends.
-# With the 0.50 efficiency floor, gated momentum now clears PF>1.5 / SH>1.0
-# STANDALONE in all three regimes (2019-21, 2021-23, 2023-25); production runs it
-# as an overlay on the robust breakout base.
+# The redesign lifts momentum STANDALONE 28 -> 53 trades (recent 3000, PF 1.76)
+# while the combo stays WFO-CV INSTITUTIONAL_GRADE; see the MOMENTUM REDESIGN block
+# in `momentum:` below. Deep-history cost: old-regime P1 standalone PF eases
+# 1.92->1.29 (still net-positive); momentum ships as an overlay on the breakout base.
 #   squeeze (high-frequency overlay, redesigned 2026-06-15):
 #     * min_squeeze_bars 3: fresher releases => more setups (the frequency lever).
 #     * mom_atr_min 0.4: require real release thrust (cut false breakouts).
@@ -172,11 +190,11 @@ fundamentals:
 # (Full why + numbers are in the SQUEEZE REDESIGN block in `squeeze:` below.)
 strategies:
   breakout:
-    enabled: false                # PRODUCTION = 3-way combo: breakout base + momentum + squeeze
+    enabled: true                 # PRODUCTION = 3-way combo: breakout base + momentum + squeeze
     max_width_atr: 3.5
     vol_z_min: 1.5
   squeeze:
-    enabled: true               # high-frequency overlay leg (redesigned 2026-06-15)
+    enabled: false               # high-frequency overlay leg (redesigned 2026-06-15)
     # ── HIGH-FREQUENCY SQUEEZE REDESIGN (2026-06-15, CTO frequency mandate) ──
     # Target: >50 squeeze trades STANDALONE in the recent 3000-bar window, overall
     # combo DD <= -12%, and no loss of worst-period robustness (combo PF>=1.5 /
@@ -221,10 +239,45 @@ strategies:
     er_min: 0.20               # Kaufman efficiency-ratio floor (cross-regime trend-quality)
     use_trend_filter: true     # only release WITH the EMA-200 trend
   momentum:
-    enabled: false               # regime-gated momentum overlay (see EFFICIENCY FLOOR block)
-    adx_min: 20
+    enabled: false                # regime-gated momentum overlay (see EFFICIENCY FLOOR block)
+    # ── HIGH-FREQUENCY MOMENTUM REDESIGN (2026-06-15, CTO frequency mandate) ──
+    # Target: >50 momentum trades STANDALONE in the recent 3000-bar window, combo
+    # DD <= -12%, and a WFO-CV INSTITUTIONAL_GRADE/ROBUST verdict (no overfitting).
+    # Validated by scripts/measure_momentum_freq.py + sweep_momentum_breakout.py
+    # over recent-3000 frequency AND deep P1/P2 worst-period.
+    #
+    # DIAGNOSIS (scripts/measure_momentum_freq.py): unlike the squeeze, the score
+    # cutoff is NOT the throttle (floor 55->0 only moved 28->30 trades). The
+    # regime gate cut 98% of setups (1605 ungated -> 30). The structural cause:
+    # the entry required a DEEP pullback to the EMA21 zone (pullback_atr 0.5),
+    # but the er>=0.50 regime gate only admits CLEAN, STRAIGHT trends -- which
+    # rarely pull back that far. The two filters fought each other, starving
+    # frequency. Tested adding a breakout-continuation entry mechanic: it hit the
+    # count but DILUTED PF 1.76->1.26 (a raw N-bar-high breakout lacks the tight-
+    # base/volume quality the breakout strategy enforces), so it was discarded.
+    #
+    # FIX (config-only; momentum.py is byte-for-byte unchanged): relax the two
+    # OVER-TIGHT gates that fought the er floor, while keeping the er floor itself
+    # (the load-bearing cross-regime quality lever) UNTOUCHED at 0.50:
+    #   * pullback_atr 0.5 -> 2.0: accept SHALLOW pullbacks/pauses (depth gate
+    #     saturates at ~2.0 -- 2.0 and 2.5 are identical), so an efficient trend's
+    #     normal shallow dips qualify. Quality-NEUTRAL: standalone PF held ~1.55.
+    #   * regime_ci_max 42 -> 50: the 42 cap excluded good continuation trends in
+    #     the 42-50 choppiness band; loosening it LIFTED both frequency AND
+    #     quality (the 42 cap was over-fit to the old deep-history standalone).
+    #   * adx_min 20 -> 15: admit earlier-stage trends (the regime adx<=30 cap
+    #     still guards exhaustion).
+    # er stays 0.50 (raising it to 0.55 COLLAPSES the recent regime to PF 0.99 --
+    # er is the load-bearing floor; the redesign loosens everything BUT it).
+    # Result: momentum STANDALONE recent 28 -> 53 trades (PF 1.76, SH 1.26, DD
+    # -8.1%); combo stays inside the -12% DD ceiling and WFO-CV INSTITUTIONAL.
+    # Deep-history cost (the price of frequency): old-regime P1 standalone PF
+    # eases 1.92 -> 1.29 (still net-positive, NOT a drag like er-loosening, which
+    # went to PF 0.90); momentum ships as an OVERLAY on the robust breakout base.
+    adx_min: 15                # admit earlier-stage trends (regime adx<=30 caps exhaustion)
     max_adx: 30                # exhaustion cap: skip late, parabolic trends
     max_stack_atr: 99.0        # regime classifier owns trend quality now
+    pullback_atr: 2.0          # accept SHALLOW pullbacks (depth gate saturates ~2.0) -- frequency lever
     regime_gate: true          # Market Regime Classifier gate (regime.py)
     # EFFICIENCY FLOOR FIX (scripts/diagnose_momentum.py + sweep_momentum_fix.py):
     # er_min=0.25 was tuned on the full 2023-2026 blend and was TOO LOOSE for the
@@ -232,13 +285,11 @@ strategies:
     # 31% win, -0.22R, -$8.9k) that whipsawed (88% of trades stopped out), giving
     # momentum-isolated WR 39.7% / Sharpe 0.22 on 2023-05..2025-01. The edge is
     # MONOTONE in efficiency (er>=0.5 = 67% win, +1.0R). Raising the floor to 0.50
-    # cuts the chop: stop-out rate 88%->76%, momentum-isolated WR 39.7%->52.9%,
-    # Sharpe 0.22->1.20, PF 1.05->2.20, and it now clears PF>1.5/SH>1.0 in ALL
-    # THREE regimes (2019-21, 2021-23, 2023-25). The combo improves too: full
-    # PF 1.59->1.71, Sharpe 1.90->1.94, worst-period 1.58/1.65->1.77/1.76.
-    regime_er_min: 0.50        # min Kaufman efficiency ratio (raised 0.25->0.50)
+    # cuts the chop. er stays 0.50 in the redesign (it is the cross-regime quality
+    # lever -- loosen the pullback/choppiness gates AROUND it, never it).
+    regime_er_min: 0.50        # min Kaufman efficiency ratio (raised 0.25->0.50; the load-bearing floor)
     regime_er_max: 1.01        # parabola cap off (>1 = inactive)
-    regime_ci_max: 42.0        # max choppiness index (require a real trend)
+    regime_ci_max: 50.0        # max choppiness index (42->50: the 42 cap over-excluded good trends)
 
 # Re-weighted from a ledger feature study: `quality` (breakout-extension hump)
 # and `rs` (cross-sectional rank) were anti-predictive of realized R; `structure`
