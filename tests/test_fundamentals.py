@@ -30,7 +30,7 @@ from breakq.fundamentals import (
     score_text,
 )
 from breakq.ledger import LedgerWriter, load_raw
-from breakq.signals import DonchianBreakout, MomentumPullback, SqueezeBreakout
+from breakq.signals import DonchianBreakout
 
 from conftest import make_breakout_df
 
@@ -553,7 +553,7 @@ class TestBacktestIntegration:
     def test_total_blackout_blocks_all_signals(self):
         data = self._data()
         cfg = self._cfg()
-        strategies = [DonchianBreakout(), SqueezeBreakout(), MomentumPullback()]
+        strategies = [DonchianBreakout()]
 
         baseline = Backtester(strategies, cfg, calendar="crypto").run(data, "1h")
         assert baseline.signals_total > 0

@@ -414,9 +414,9 @@ class BacktestAnalyzer:
                 f = row.get("features", {})
                 rec = {
                     "score": row.get("scoring", {}).get("composite_score"),
-                    "adx": f.get("momentum_trend", {}).get("adx"),
-                    "rsi": f.get("momentum_trend", {}).get("rsi"),
-                    "vol_z": f.get("momentum_trend", {}).get("vol_z"),
+                    "adx": f.get("velocity_trend", {}).get("adx"),
+                    "rsi": f.get("velocity_trend", {}).get("rsi"),
+                    "vol_z": f.get("velocity_trend", {}).get("vol_z"),
                     "natr_rank": f.get("volatility", {}).get("natr_rank"),
                     "rs_rank": f.get("cross_sectional", {}).get("rs_rank"),
                 }

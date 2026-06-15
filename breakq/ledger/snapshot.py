@@ -72,38 +72,6 @@ def _extract_strategy_features(fdf: pd.DataFrame, i: int, strategy: str) -> dict
                 cols["channel_width_atr"] = round((bo_hi - bo_lo) / atr_v, 4)
         return cols
 
-    if strategy == "squeeze":
-        out = {}
-        for c in ("sq_on", "sq_dur", "sq_ratio", "sq_mom"):
-            if c in fdf.columns:
-                val = row.get(c)
-                if c == "sq_on":
-                    out[c] = bool(val) if val is not None else None
-                elif c == "sq_dur":
-                    out[c] = int(val) if val is not None and math.isfinite(float(val)) else None
-                else:
-                    out[c] = _safe(val)
-        # Derived: is momentum expanding?
-        if "sq_mom" in fdf.columns and i > 0:
-            mom_now = _safe(row.get("sq_mom"))
-            mom_prev = _safe(fdf.iloc[i - 1].get("sq_mom"))
-            if mom_now is not None and mom_prev is not None:
-                out["sq_mom_expanding"] = abs(mom_now) > abs(mom_prev)
-        return out
-
-    if strategy == "momentum":
-        out = {}
-        for c in ("mo_ef", "mo_em", "mo_es", "mo_pb_l", "mo_pb_s"):
-            if c in fdf.columns:
-                out[c] = _safe(row.get(c))
-        # Derived: EMA stack spread in ATRs
-        atr_v = _safe(row.get("atr"))
-        ef = out.get("mo_ef")
-        es = out.get("mo_es")
-        if atr_v and ef is not None and es is not None and atr_v > 0:
-            out["ema_stack_spread_atr"] = round((ef - es) / atr_v, 4)
-        return out
-
     return None
 
 
@@ -160,7 +128,7 @@ def build_signal_row(
                 "natr": _safe(row.get("natr")),
                 "natr_rank": _safe(row.get("natr_rank")),
             },
-            "momentum_trend": {
+            "velocity_trend": {
                 "adx": _safe(row.get("adx")),
                 "plus_di": _safe(row.get("plus_di")),
                 "minus_di": _safe(row.get("minus_di")),

@@ -21,7 +21,7 @@ from breakq.signals import REGISTRY
 logging.basicConfig(level=logging.WARNING)
 pd.set_option("display.width", 200)
 FETCH = 7000
-W_BO = {"trend": 0.20, "momentum": 0.15, "volume": 0.25, "quality": 0.0,
+W_BO = {"trend": 0.20, "velocity": 0.15, "volume": 0.25, "quality": 0.0,
         "structure": 0.40, "rs": 0.0, "news": 0.0}
 
 
@@ -36,8 +36,6 @@ def breakout_cfg():
     c.strategies["breakout"]["enabled"] = True
     c.strategies["breakout"]["max_width_atr"] = 3.5
     c.strategies["breakout"]["vol_z_min"] = 1.5
-    c.strategies["momentum"]["enabled"] = False
-    c.strategies["squeeze"]["enabled"] = False
     c.score_weights.update(W_BO)
     return c
 

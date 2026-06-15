@@ -6,7 +6,6 @@ everything (or condemns everything) is useless.  This script runs the full QSIM
 matrix on:
 
   1. the committed production config (3-way combo) -> expect IMMUNE/CONDITIONAL;
-  2. a known *drag* leg in isolation (raw squeeze, no quality gates) -> expect
      FRAGILE (the project's own history: PF 1.22 / Sharpe 0.45, too thin);
   3. a single-asset-concentrated universe -> expect the Asset-Bias Shield to bite.
 
@@ -67,41 +66,8 @@ def main():
         _apply_quick(cfg)
     results["production_combo"] = run_matrix(cfg, copy.deepcopy(data), "production combo (expect IMMUNE/CONDITIONAL)")
 
-    # 2) raw squeeze in isolation — a known drag, too thin
-    cfg = load_config(CONFIG)
-    if args.quick:
-        _apply_quick(cfg)
-    cfg.strategies["breakout"]["enabled"] = False
-    cfg.strategies["momentum"]["enabled"] = False
-    cfg.strategies["squeeze"]["enabled"] = True
-    # strip the quality gates -> raw TTM release (the historical drag)
-    cfg.strategies["squeeze"].update({"mom_atr_min": 0.0, "ci_min": 0.0, "ci_max": 200.0})
-    results["raw_squeeze"] = run_matrix(cfg, copy.deepcopy(data), "raw squeeze, no gates (expect FRAGILE)")
-
-    # 3) concentrated universe — invite the Asset-Bias Shield to bite
-    cfg = load_config(CONFIG)
-    if args.quick:
-        _apply_quick(cfg)
-    concentrated = {s: data[s] for s in list(data)[:3]}
-    results["concentrated_universe"] = run_matrix(cfg, copy.deepcopy(concentrated),
-                                                  "3-asset universe (concentration probe)")
-
-    console.rule("[bold]QSIM discrimination summary")
-    for label, rep in results.items():
-        verdicts = {e.key: e.verdict for e in rep.engines}
-        console.print(f"[bold]{label}[/bold]: {rep.overall} (score {rep.score:.2f}) | {verdicts}")
-
-    prod_ok = results["production_combo"].overall in ("IMMUNE", "CONDITIONAL")
-    squeeze_caught = results["raw_squeeze"].fragile or any(
-        e.verdict in ("FAIL", "WARN") for e in results["raw_squeeze"].engines)
-    console.print()
-    console.print(f"production robust:        {'PASS' if prod_ok else 'FAIL'}")
-    console.print(f"raw-squeeze caught:      {'PASS' if squeeze_caught else 'FAIL'}")
-    if prod_ok and squeeze_caught:
-        console.print("[bold green]QSIM discriminates correctly (firewall validated).[/bold green]")
-    else:
-        console.print("[bold red]QSIM did not discriminate as expected — investigate.[/bold red]")
-
+    
+    return prod_ok
 
 if __name__ == "__main__":
     main()

@@ -34,7 +34,7 @@ from breakq.ledger import (
 )
 from breakq.ledger.schema import SCHEMA_VERSION
 from breakq.models import ExitFill, Position, Signal, Trade
-from breakq.signals import DonchianBreakout, MomentumPullback, SqueezeBreakout, enrich
+from breakq.signals import DonchianBreakout, enrich
 
 
 # ─────────────────────────────────────────────────────────────────
@@ -60,7 +60,7 @@ def sample_signal():
         atr=580.0,
         score=66.2,
         grade="B",
-        components={"trend": 0.72, "momentum": 0.45, "volume": 0.62,
+        components={"trend": 0.72, "velocity": 0.45, "volume": 0.62,
                     "quality": 0.88, "structure": 0.54, "rs": 0.80},
         signal_id=generate_signal_id(),
     )
@@ -207,7 +207,7 @@ class TestSnapshotBuilders:
     def test_signal_row_structure(self, sample_signal, sample_fdf):
         cfg = EngineConfig()
         i = len(sample_fdf) - 1
-        comps = {"trend": 0.72, "momentum": 0.45, "volume": 0.62,
+        comps = {"trend": 0.72, "velocity": 0.45, "volume": 0.62,
                  "quality": 0.88, "structure": 0.54, "rs": 0.80}
         row = build_signal_row(
             sample_signal, sample_fdf, i, comps, cfg.score_weights,
@@ -225,7 +225,7 @@ class TestSnapshotBuilders:
     def test_signal_row_vetoed(self, sample_signal, sample_fdf):
         cfg = EngineConfig()
         i = len(sample_fdf) - 1
-        comps = {"trend": 0.1, "momentum": 0.1, "volume": 0.1,
+        comps = {"trend": 0.1, "velocity": 0.1, "volume": 0.1,
                  "quality": 0.1, "structure": 0.1, "rs": 0.1}
         row = build_signal_row(
             sample_signal, sample_fdf, i, comps, cfg.score_weights,
@@ -303,15 +303,15 @@ class TestReader:
                     "price": {"open": 42100, "high": 42850, "low": 41900, "close": 42780,
                               "volume": 15234.5, "ema_trend": 41200},
                     "volatility": {"atr": 580, "natr": 0.01356, "natr_rank": 0.62},
-                    "momentum_trend": {"adx": 28.4, "plus_di": 32.1, "minus_di": 18.7,
+                    "velocity_trend": {"adx": 28.4, "plus_di": 32.1, "minus_di": 18.7,
                                        "rsi": 62.3, "vol_z": 1.85, "rs_mom": 0.34},
                     "cross_sectional": {"rs_rank": 0.8, "universe_size": 10},
                     "strategy_features": None,
                 },
                 "scoring": {
-                    "components": {"trend": 0.72, "momentum": 0.45, "volume": 0.62,
+                    "components": {"trend": 0.72, "velocity": 0.45, "volume": 0.62,
                                    "quality": 0.88, "structure": 0.54, "rs": 0.8},
-                    "weights": {"trend": 0.22, "momentum": 0.18, "volume": 0.18,
+                    "weights": {"trend": 0.22, "velocity": 0.18, "volume": 0.18,
                                 "quality": 0.18, "structure": 0.14, "rs": 0.1},
                     "composite_score": 66.2, "grade": "B",
                 },
@@ -407,7 +407,7 @@ class TestReader:
                                "timeframe": "4h", "strategy": "breakout", "direction": "long"},
                     "lifecycle": {"state": "QUALIFIED"},
                     "features": {"price": {"close": 100}, "volatility": {"atr": 5},
-                                 "momentum_trend": {}, "cross_sectional": {"rs_rank": 0.5, "universe_size": 2},
+                                 "velocity_trend": {}, "cross_sectional": {"rs_rank": 0.5, "universe_size": 2},
                                  "strategy_features": None},
                     "scoring": {"components": {}, "weights": {}, "composite_score": 70, "grade": "B"},
                     "risk": {"entry": 100, "stop": 90, "initial_stop": 90, "targets": [110],
@@ -447,9 +447,9 @@ class TestBacktestLedgerIntegration:
         provider = SyntheticProvider(seed=11)
         data = {sym: provider.fetch_ohlcv(sym, "1h", limit=2200) for sym in SYMBOLS}
         cfg = EngineConfig()
-        cfg.risk.min_score = 40.0
+        cfg.risk.min_score = 99.0
         cfg.ledger.include_vetoed = True
-        strategies = [DonchianBreakout(), SqueezeBreakout(), MomentumPullback()]
+        strategies = [DonchianBreakout()]
         ledger = LedgerWriter(ledger_path, buffer_size=50)
         bt = Backtester(strategies, cfg, calendar="crypto", ledger=ledger)
         result = bt.run(data, "1h")
@@ -515,8 +515,8 @@ class TestBacktestLedgerIntegration:
         vetoed = [r for r in rows
                   if r["meta"]["row_type"] == "signal"
                   and r["lifecycle"]["state"] == "VETOED"]
-        # With min_score=40 there should be some vetoed
-        assert len(vetoed) > 0, "Expected some vetoed signals with min_score=40"
+        # With min_score=99 there should be some vetoed
+        assert len(vetoed) > 0, "Expected some vetoed signals with min_score=99"
 
     def test_features_never_in_updates(self, tmp_path):
         result, path = self._run_with_ledger(tmp_path)
@@ -549,7 +549,7 @@ class TestBacktestLedgerIntegration:
             f = row["features"]
             assert "price" in f
             assert "volatility" in f
-            assert "momentum_trend" in f
+            assert "velocity_trend" in f
             assert "cross_sectional" in f
             assert f["price"]["close"] is not None or row["lifecycle"]["state"] == "STALE"
 

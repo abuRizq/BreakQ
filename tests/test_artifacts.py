@@ -22,7 +22,7 @@ from breakq.backtest.analyzer import BacktestAnalyzer
 from breakq.config import EngineConfig
 from breakq.data import SyntheticProvider
 from breakq.ledger import LedgerWriter
-from breakq.signals import DonchianBreakout, MomentumPullback
+from breakq.signals import DonchianBreakout
 
 
 # ─────────────────────────────────────────────────────────────────
@@ -94,7 +94,7 @@ def _run_backtest(tmp_path):
     data = {s: provider.fetch_ohlcv(s, "1h", limit=2200) for s in SYMBOLS}
     cfg = EngineConfig()
     cfg.risk.min_score = 40.0
-    strategies = [DonchianBreakout(), MomentumPullback()]
+    strategies = [DonchianBreakout()]
     ws = RunWorkspace(tmp_path / "runs", mode="backtest")
     ledger = LedgerWriter(str(ws.machine("ledger.jsonl")), buffer_size=50)
     bt = Backtester(strategies, cfg, calendar="crypto", ledger=ledger)

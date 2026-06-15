@@ -40,7 +40,7 @@ ExitReason = Literal[
     "end_of_data",
 ]
 
-StrategyName = Literal["breakout", "squeeze", "momentum"]
+StrategyName = Literal["breakout"]
 
 SCHEMA_VERSION = 1
 
@@ -85,7 +85,7 @@ class VolatilitySnapshot(TypedDict):
     natr_rank: Optional[float]
 
 
-class MomentumTrendSnapshot(TypedDict):
+class VelocityTrendSnapshot(TypedDict):
     adx: Optional[float]
     plus_di: Optional[float]
     minus_di: Optional[float]
@@ -112,7 +112,7 @@ class FundamentalsSnapshot(TypedDict):
 class FeaturesVector(TypedDict):
     price: PriceSnapshot
     volatility: VolatilitySnapshot
-    momentum_trend: MomentumTrendSnapshot
+    velocity_trend: VelocityTrendSnapshot
     cross_sectional: CrossSectionalSnapshot
     strategy_features: Optional[dict]
     fundamentals: Optional[FundamentalsSnapshot]
@@ -120,7 +120,7 @@ class FeaturesVector(TypedDict):
 
 class ScoringComponents(TypedDict):
     trend: float
-    momentum: float
+    velocity: float
     volume: float
     quality: float
     structure: float

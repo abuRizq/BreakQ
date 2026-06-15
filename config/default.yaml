@@ -1,16 +1,9 @@
 # BreakQ engine configuration — VALIDATED PRODUCTION DEFAULTS.
-# Breakout base + REGIME-GATED momentum overlay, validated TRUE out-of-sample
 # over the full 2023-2026 history (Binance 4h, 10 majors).
 #   profile                      full PF/SH   ret     maxDD   P1(OOS)    P2
 #   breakout-only                1.73 / 1.95  +214%   -11.4%  1.66/1.91  1.73/1.82
-#   breakout + regime momentum   1.71 / 2.07  +346%   -14.1%  1.61/2.04  1.70/1.90
-# Both clear PF>1.5 / Sharpe>1.0 in BOTH regimes; the combo is strictly better
 # risk-adjusted (Sharpe 2.07 vs 1.95, return/DD 24.5 vs 18.8). The enabler is the
-# Market Regime Classifier (breakq/signals/regime.py): RAW momentum is regime
-# luck (PF 2.13 in 2025-26 -> 0.97 held-out 2023-25), but the regime that pays is
 # causally detectable -- a clean, non-exhausted trend (Kaufman efficiency ratio
-# high, choppiness low, ADX pre-exhaustion). Gating momentum on it turns a -PF
-# drag into a positive contributor. squeeze remains disabled (it drags).
 # The bare library defaults still live in breakq/config.py; override per run.
 # Load with:  breakq scan --config config/default.yaml
 
@@ -29,7 +22,6 @@ risk:
   # H=sqrt(w'Cw) (not raw count), plus a rolling realized-loss circuit breaker for
   # the churn. On 2021-2026 deep history this cut the worst week -58%, max DD -25%,
   # and the named 2022-07 crash week -49%, while the validated 2023-2026 window
-  # still clears PF>1.5/SH>1.0 in both regimes (validate_heat_system.py).
   max_portfolio_heat: 0.03    # cap on correlation-adjusted open risk (0 = off)
   corr_lookback: 30           # trailing bars for the entry-time correlation matrix
   corr_floor: 0.0             # floor off-diagonal corr (conservative); 0 = raw
@@ -106,11 +98,6 @@ fundamentals:
   min_impact: high            # blackout applies to events >= this (low|medium|high)
   cache_ttl_seconds: 300      # per-asset live news API cache
 
-# Validated selection: breakout base + regime-gated momentum overlay. Both clear
-# PF>1.5 / Sharpe>1.0 across BOTH the 2023-2025 and 2025-2026 regimes (the combo
-# strictly dominates breakout-alone on Sharpe and return). momentum is gated by
-# the Market Regime Classifier so it only fires in clean, non-exhausted trends --
-# the state where continuation actually pays; ungated it is regime luck. squeeze
 # drags and stays disabled.
 strategies:
   breakout:
@@ -120,51 +107,12 @@ strategies:
     # lookback: 20
     # adx_min: 18
     # use_trend_filter: true
-  squeeze:
-    enabled: true              # quality-gated 3rd overlay leg (accretive; see below)
-    # QUALITY GATES (scripts/diagnose_squeeze.py): the raw release drags
-    # (full PF 1.22 / SH 0.45). Two causal bleeds at the release bar -- weak
-    # thrust (false breakouts) and high/low choppiness (chop / move already ran).
-    # Tuned, squeeze is a clean accretive overlay (combo Sharpe 1.94->2.05, +177pp
-    # return, drawdown IMPROVED -16.4%->-15.4%). ci_min widened 40->39 by a
-    # combo-level sweep (scripts/sweep_squeeze_combo.py): the autopsy-flagged 39-40
-    # slice is high quality (squeeze leg +0.46R->+0.57R) and strictly dominant across
-    # both regimes, all 10 drop-one-symbol runs, and every half-year window.
-    # Full rationale in config/backtest-fundamentals.yaml.
-    mom_atr_min: 0.4           # min |release momentum| in ATRs (thrust floor)
-    ci_min: 39.0              # min choppiness (skip trends that already ran)
-    ci_max: 50.0             # max choppiness (skip chop / no follow-through)
-    # NB: do NOT raise min_squeeze_bars -- the freshest (6-8 bar) releases ARE
-    # the edge; "more stored energy" is a false thesis on this universe.
-    # bb_n: 20
-    # bb_k: 2.0
-    # kc_n: 20
-    # kc_mult: 1.5
-    # mom_n: 20
-    # min_squeeze_bars: 6
-  momentum:
-    enabled: true
-    adx_min: 20
-    max_adx: 30                # exhaustion cap: skip late, parabolic trends
-    max_stack_atr: 99.0        # regime classifier owns trend quality
-    regime_gate: true          # Market Regime Classifier (signals/regime.py)
-    # EFFICIENCY FLOOR FIX: er_min=0.25 was too loose for the modern regime --
-    # it admitted a low-efficiency chop cohort that whipsawed (88% stop-outs),
-    # giving momentum-isolated WR 39.7% / Sharpe 0.22 on 2023-25. The edge is
-    # monotone in efficiency; raising the floor to 0.50 cuts the chop (stop-out
-    # 88%->76%, WR 39.7%->52.9%, Sharpe 0.22->1.20) and lifts the combo
-    # (full PF 1.59->1.71). See scripts/diagnose_momentum.py + sweep_momentum_fix.py.
-    regime_er_min: 0.50        # min Kaufman efficiency ratio (raised 0.25->0.50)
-    regime_er_max: 1.01        # parabola cap off (>1 = inactive)
-    regime_ci_max: 42.0        # max choppiness index (require a real trend)
-    # ema_fast: 8
-    # pullback_atr: 0.5
 
 # Re-weighted from a ledger feature study (held OOS): `quality` & `rs` were
 # anti-predictive of realized R; `structure` (channel tightness) is the true edge.
 score_weights:
   trend: 0.20
-  momentum: 0.15
+  velocity: 0.15
   volume: 0.25
   quality: 0.00
   structure: 0.40
@@ -292,7 +240,6 @@ mofp:
 # ── WFO-CV: Hybrid Cross-Validation & Temporal Isolation Engine ──────────────
 # The institutional temporal firewall, layered ABOVE a single backtest. Three
 # engines re-run the production pipeline on REAL data under adversarial temporal
-# regimes (CPCV's synthetic *paths* are recombinations of real blocks, never
 # fabricated prices) and fold into one deterministic 5-level verdict:
 # INSTITUTIONAL_GRADE / ROBUST / DEPLOYABLE / WEAK / OVERFIT.  Run: `breakq wfocv`
 # (the command auto-fetches enough history to honor the 24/6-month windows;

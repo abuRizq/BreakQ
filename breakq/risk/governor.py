@@ -31,7 +31,7 @@ losses over the trailing ``heat_brake_lookback`` bars exceed the threshold --
 NEW entries pause until the window rolls past the damage.  Unlike a
 trailing-peak drawdown gate (which would block an entire bear market), it
 triggers only on *fast* losses and releases on its own, and it is
-direction-agnostic, so it catches both long dumps and short squeezes.  It uses
+direction-agnostic, so it catches both long dumps and short covers.  It uses
 only realized PnL up to the current bar, so it is causal.
 
 Both controls are disabled by default (``max_portfolio_heat == 0`` and

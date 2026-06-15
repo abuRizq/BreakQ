@@ -21,8 +21,6 @@ data = {s: prov.fetch_ohlcv(s, cfg0.scan.timeframe, limit=cfg0.backtest.bars) fo
 
 
 def base(c):
-    c.strategies["momentum"]["enabled"] = False
-    c.strategies["squeeze"]["enabled"] = False
     c.strategies["breakout"]["max_width_atr"] = 3.5
     c.strategies["breakout"]["vol_z_min"] = 1.5
     c.risk.stop_atr_mult = 2.5
@@ -30,7 +28,7 @@ def base(c):
     c.risk.target_r_multiples = (1.5, 3.0, 5.0)
 
 
-W = {"trend": 0.20, "momentum": 0.15, "volume": 0.25, "quality": 0.0,
+W = {"trend": 0.20, "velocity": 0.15, "volume": 0.25, "quality": 0.0,
      "structure": 0.40, "rs": 0.0, "news": 0.0}
 
 

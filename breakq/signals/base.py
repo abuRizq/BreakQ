@@ -42,7 +42,7 @@ class Strategy(ABC):
     triggered on the close of bar i (using info from bars <= i only).
     components() is evaluated lazily at fired bars and returns normalized
     [0, 1] quality components keyed by the shared scoring vocabulary:
-    trend / momentum / volume / quality / structure.
+    trend / velocity / volume / quality / structure.
     """
 
     name: str = "base"

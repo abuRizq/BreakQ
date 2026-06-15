@@ -18,7 +18,7 @@ from breakq.config import EngineConfig, ExecutionConfig, RiskConfig, TCAConfig, 
 from breakq.data import SyntheticProvider
 from breakq.execution import BarView, ExecutionSimulator, Portfolio, TCAModel
 from breakq.models import Signal
-from breakq.signals import DonchianBreakout, MomentumPullback, SqueezeBreakout
+from breakq.signals import DonchianBreakout
 
 T0 = pd.Timestamp("2024-01-01", tz="UTC")
 T1 = pd.Timestamp("2024-01-01 01:00", tz="UTC")
@@ -185,7 +185,7 @@ def _run_bt(tca_cfg: TCAConfig | None, seed=11, bars=2200):
     cfg.risk.min_score = 40.0
     if tca_cfg is not None:
         cfg.execution.tca = tca_cfg
-    strategies = [DonchianBreakout(), SqueezeBreakout(), MomentumPullback()]
+    strategies = [DonchianBreakout()]
     return Backtester(strategies, cfg, calendar="crypto").run(data, "1h")
 
 
@@ -229,7 +229,7 @@ def test_tca_ledger_logs_impact_and_partial_fill(tmp_path):
                                   gamma_constant=0.5, max_participation_rate=0.02)
     path = tmp_path / "ledger.jsonl"
     writer = LedgerWriter(str(path))
-    strategies = [DonchianBreakout(), SqueezeBreakout(), MomentumPullback()]
+    strategies = [DonchianBreakout()]
     Backtester(strategies, cfg, calendar="crypto", ledger=writer).run(data, "1h")
     writer.close()
 

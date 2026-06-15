@@ -2,7 +2,7 @@
 
 This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
 
-BreakQ is a quantitative trading **signal engine** (research/educational; execution is simulated only). It scans market data, fires scored breakout/momentum setups, and runs them through an event-driven portfolio backtester or a live paper trader. The README is the authoritative reference for the *strategy math* and the validated results; this file covers commands, architecture, and invariants.
+BreakQ is a quantitative trading **signal engine** (research/educational; execution is simulated only). It scans market data, fires scored breakout/velocity setups, and runs them through an event-driven portfolio backtester or a live paper trader. The README is the authoritative reference for the *strategy math* and the validated results; this file covers commands, architecture, and invariants.
 
 ## Commands
 
@@ -32,7 +32,7 @@ breakq news                                              # inspect fundamental/n
 Tests (253 tests; pytest is configured in `pyproject.toml`, `testpaths=["tests"]`):
 ```powershell
 .\.venv\Scripts\python -m pytest                         # full suite
-.\.venv\Scripts\python -m pytest tests/test_regime.py    # one file
+.\.venv\Scripts\python -m pytest tests/test_period.py    # one file
 .\.venv\Scripts\python -m pytest tests/test_signals.py::test_no_lookahead_for_all_strategies   # one test
 ```
 
@@ -45,7 +45,7 @@ CLI flags override config for any run: `--provider`, `--symbols`, `--timeframe`,
 ### One shared signal pipeline (the core invariant)
 Live scanning and backtesting run the **exact same signal code path** — this is the central design guarantee and the reason results are trustworthy. The pipeline, in order:
 
-1. `signals/features.py::enrich(df)` — adds shared causal features (EMA-200 trend, ATR, ADX/DI, RSI, volume z-score, NATR rank, 63-bar risk-adjusted momentum) once per (symbol, frame).
+1. `signals/features.py::enrich(df)` — adds shared causal features (EMA-200 trend, ATR, ADX/DI, RSI, volume z-score, NATR rank, 63-bar risk-adjusted velocity) once per (symbol, frame).
 2. `Strategy.compute(fdf) -> (long_mask, short_mask, frame)` — vectorized boolean masks; `True` at bar *i* means the setup fired on the close of bar *i* using bars ≤ *i* only.
 3. `Strategy.components(fdf, i, direction)` — evaluated lazily only at fired bars; returns normalized [0,1] quality components.
 4. `signals/scoring.py::rs_rank` (cross-sectional relative strength across the universe) + `build_signal` → composite weighted score (0–100) + A/B/C/D grade.
@@ -54,9 +54,9 @@ Live scanning and backtesting run the **exact same signal code path** — this i
 `engine/scanner.py` evaluates **only the last closed bar** of each symbol and emits live signals. `backtest/engine.py` evaluates **every bar** (`_collect_signals`), then replays them through an event-driven portfolio loop. Same `enrich`, same `compute`, same `components`, same scoring.
 
 ### Strategies (`signals/`)
-`Strategy` ABC in `signals/base.py`; concrete strategies register in `signals/__init__.py::REGISTRY` (`breakout`, `squeeze`, `momentum`). Constructor merges params over `DEFAULTS` and **raises on unknown param names** (typos fail loudly, not silently). Each adds its own prefixed columns to the frame.
+`Strategy` ABC in `signals/base.py`; concrete strategies register in `signals/__init__.py::REGISTRY` (`breakout`, `velocity`, `velocity`). Constructor merges params over `DEFAULTS` and **raises on unknown param names** (typos fail loudly, not silently). Each adds its own prefixed columns to the frame.
 
-The **Market Regime Classifier** (`signals/regime.py`) is the project's key idea: raw momentum is "regime luck" (overfits one market regime), but the regime where trend-continuation pays *is* causally detectable (Kaufman efficiency ratio + choppiness index + an ADX exhaustion cap). `momentum` consumes it as an optional gate (`regime_gate: true`). Its defaults are **no-ops** so the classifier is inert until configured — this preserves legacy behavior and the no-lookahead tests.
+The **Market Period Classifier** (`signals/period.py`) is the project's key idea: raw velocity is "period luck" (overfits one market period), but the period where trend-continuation pays *is* causally detectable (Kaufman efficiency ratio + choppiness index + an ADX exhaustion cap). `velocity` consumes it as an optional gate (`period_gate: true`). Its defaults are **no-ops** so the classifier is inert until configured — this preserves legacy behavior and the no-lookahead tests.
 
 ### Backtest event loop (`backtest/engine.py`)
 - A signal fired on close of bar *i* fills at the **open of bar i+1** with adverse slippage; the entry bar is then immediately managed (a stop can trigger the same bar). When stop and target both fall in one bar, the **stop is assumed to fill** (pessimistic).
@@ -95,17 +95,17 @@ The **WFO-CV protocol** is a statistically rigorous validation firewall layered 
 - **Combinatorial Purged CV** (`cpcv.py`, the Path Simulator) — partitions history into `n_groups` purged real blocks, backtests **each block once** (the only place prices are touched), then recombines them into **hundreds-to-thousands of synthetic trajectories**: every `C(N,k)` choice of `test_groups` blocks concatenated chronologically, topped up with seeded **block-bootstrap** resamples to `target_paths`. Reports the OOS **Sharpe/Max-DD distribution** (median, % profitable, p5/CVaR5 tail DD) — proving the alpha is path-robust, not a chronological accident. **Synthetic paths are recombinations of real blocks, never fabricated prices** (the authentic-data mandate).
 - **Institutional Reporting & Audit Engine** (`tearsheet.py`) — synthesizes the gates into a console table, a narrative committee memo (`human/wfocv_report.md`), and a **self-contained HTML executive tear-sheet** (`human/tearsheet.html`, inline-SVG distribution histograms + walk-forward degradation/stability matrix + bias log, no JS) plus the machine/agent tiers, in a `mode="wfocv"` run workspace registered in `runs/index.jsonl`.
 
-`WFOCVProtocol` (`protocol.py`) runs the baseline once, drives the three gates, and folds them into one **deterministic 5-level verdict** via `result.grade(worst_gate, robustness_index)`: the worst gate is a hard ceiling, a weighted composite robustness index (0–100) bands within it → **INSTITUTIONAL_GRADE / ROBUST / DEPLOYABLE / WEAK / OVERFIT** (+ INCONCLUSIVE). Configured via the `wfocv:` section (`WFOCVConfig` and friends in `config.py`); `breakq wfocv` auto-fetches enough history to honor the 24/6 windows and exits 0 for INSTITUTIONAL/ROBUST/DEPLOYABLE, 1 for WEAK/OVERFIT so it can gate a promotion/CI pipeline. Validated end-to-end on real cached data by `scripts/validate_wfocv.py` (must certify the prod combo deployable — INSTITUTIONAL_GRADE — and condemn a raw-squeeze drag as OVERFIT with all three gates FAILing). The verdict vocabulary (`PASS/WARN/FAIL/SKIP`, `EngineReport`) is reused verbatim from QSIM (`result.py`).
+`WFOCVProtocol` (`protocol.py`) runs the baseline once, drives the three gates, and folds them into one **deterministic 5-level verdict** via `result.grade(worst_gate, robustness_index)`: the worst gate is a hard ceiling, a weighted composite robustness index (0–100) bands within it → **INSTITUTIONAL_GRADE / ROBUST / DEPLOYABLE / WEAK / OVERFIT** (+ INCONCLUSIVE). Configured via the `wfocv:` section (`WFOCVConfig` and friends in `config.py`); `breakq wfocv` auto-fetches enough history to honor the 24/6 windows and exits 0 for INSTITUTIONAL/ROBUST/DEPLOYABLE, 1 for WEAK/OVERFIT so it can gate a promotion/CI pipeline. Validated end-to-end on real cached data by `scripts/validate_wfocv.py` (must certify the prod combo deployable — INSTITUTIONAL_GRADE — and condemn a raw-velocity drag as OVERFIT with all three gates FAILing). The verdict vocabulary (`PASS/WARN/FAIL/SKIP`, `EngineReport`) is reused verbatim from QSIM (`result.py`).
 
 ### Configuration (`config.py`)
 Typed dataclasses (`EngineConfig` and friends) are the source of truth for defaults; `load_config(path)` deep-merges a YAML file over them. Unknown **config keys** log a warning and are ignored; unknown **strategy params** raise (see above). `strategies` and `score_weights` merge key-by-key.
 
-`config/backtest-fundamentals.yaml` is the **validated production config** (3-way combo: breakout base + regime-gated momentum overlay + quality-gated squeeze overlay; all three `enabled: true`) and is heavily annotated with the OOS reasoning. `config/default.yaml` is the annotated full reference. Changing a strategy default or weight without re-validating across both held-out regimes is how this project gets fooled by overfitting — prefer config overrides for experiments.
+`config/backtest-fundamentals.yaml` is the **validated production config** (3-way combo: breakout base + period-gated velocity overlay + quality-gated velocity overlay; all three `enabled: true`) and is heavily annotated with the OOS reasoning. `config/default.yaml` is the annotated full reference. Changing a strategy default or weight without re-validating across both held-out periods is how this project gets fooled by overfitting — prefer config overrides for experiments.
 
 ## Critical invariant: no lookahead
 
 Strict causality is non-negotiable and is enforced by tests, not convention:
-- Strategy masks at bar *i* use bars ≤ *i*. `test_signals.py::test_no_lookahead_for_all_strategies` scrambles future bars and asserts past signals are bit-identical; `test_regime.py`, `test_governor.py`, and `test_fundamentals.py` carry analogous scramble/future-leak assertions.
+- Strategy masks at bar *i* use bars ≤ *i*. `test_signals.py::test_no_lookahead_for_all_strategies` scrambles future bars and asserts past signals are bit-identical; `test_period.py`, `test_governor.py`, and `test_fundamentals.py` carry analogous scramble/future-leak assertions.
 - Donchian channels are shifted one bar (a breakout bar can't define its own level); entries execute one bar after the signal.
 - Providers drop the forming candle; event-calendar timestamps are published ex-ante so blackouts are causal.
 
@@ -113,7 +113,7 @@ Any change touching `signals/`, `risk/governor.py`, `fundamentals/`, or the back
 
 ## Research scripts (`scripts/`)
 
-`scripts/` are standalone research/validation programs (`sweep_*`, `validate_*`, `diagnose_*`, `regime_*`, `robust*`) — **not** part of the `breakq` package and not covered by the test suite. They are the workflow for OOS-validating any strategy/config change before it lands (e.g. `validate_regime_system.py`, `sweep_momentum_fix.py`, `validate_heat_system.py`). When you tune a parameter, find or write the matching script and confirm the edge holds across both independent regimes. `scripts/validate_qsim.py` validates the QSIM firewall end-to-end (it must PASS the production combo and FAIL a deliberately fragile config) — a good last gate after any strategy/config change. `scripts/validate_mofp.py` does the same for the MOFP health supervisor (prod combo stays viable, a Goodhart trade-off is REJECTED, a toxic result is NON_VIABLE). `scripts/validate_tca.py` validates the TCA execution model (square-root concavity, bounded participation-capped slippage, asymmetric maker/taker/gap costs, and a finite/causal prod-combo run under TCA at an institutional AUM). `scripts/validate_wfocv.py` validates the WFO-CV temporal-isolation firewall end-to-end on REAL cached data (it must certify the prod combo deployable — INSTITUTIONAL_GRADE — and condemn a gate-stripped raw-squeeze drag as OVERFIT with all three temporal gates FAILing).
+`scripts/` are standalone research/validation programs (`sweep_*`, `validate_*`, `diagnose_*`, `period_*`, `robust*`) — **not** part of the `breakq` package and not covered by the test suite. They are the workflow for OOS-validating any strategy/config change before it lands (e.g. `validate_period_system.py`, `sweep_velocity_fix.py`, `validate_heat_system.py`). When you tune a parameter, find or write the matching script and confirm the edge holds across both independent periods. `scripts/validate_qsim.py` validates the QSIM firewall end-to-end (it must PASS the production combo and FAIL a deliberately fragile config) — a good last gate after any strategy/config change. `scripts/validate_mofp.py` does the same for the MOFP health supervisor (prod combo stays viable, a Goodhart trade-off is REJECTED, a toxic result is NON_VIABLE). `scripts/validate_tca.py` validates the TCA execution model (square-root concavity, bounded participation-capped slippage, asymmetric maker/taker/gap costs, and a finite/causal prod-combo run under TCA at an institutional AUM). `scripts/validate_wfocv.py` validates the WFO-CV temporal-isolation firewall end-to-end on REAL cached data (it must certify the prod combo deployable — INSTITUTIONAL_GRADE — and condemn a gate-stripped raw-velocity drag as OVERFIT with all three temporal gates FAILing).
 
 ## Updating CLAUDE.md
 

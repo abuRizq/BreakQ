@@ -4,7 +4,7 @@ from breakq.config import EngineConfig
 from breakq.data import SyntheticProvider
 from breakq.engine import Scanner
 from breakq.models import Position, Signal
-from breakq.signals import DonchianBreakout, MomentumPullback, SqueezeBreakout
+from breakq.signals import DonchianBreakout
 from breakq.store import SignalStore
 
 
@@ -30,7 +30,7 @@ def test_store_position_roundtrip(tmp_path):
     pos = Position(
         symbol="ETHUSDT", direction="short", qty=3.0, entry_price=2000.0,
         entry_ts=pd.Timestamp("2024-06-01", tz="UTC"), stop=2100.0,
-        targets=[1900.0, 1800.0], atr=50.0, strategy="squeeze", score=66.0,
+        targets=[1900.0, 1800.0], atr=50.0, strategy="breakout", score=66.0,
         initial_qty=3.0, initial_stop=2100.0, tp1_done=True, high_water=1950.0,
         last_managed_ts=pd.Timestamp("2024-06-02", tz="UTC"),
     )
@@ -58,7 +58,7 @@ def test_scanner_scan_once_offline(tmp_path):
     store = SignalStore(str(tmp_path / "scan.db"))
     scanner = Scanner(
         SyntheticProvider(seed=5),
-        [DonchianBreakout(), SqueezeBreakout(), MomentumPullback()],
+        [DonchianBreakout()],
         cfg, store=store, notifier=None,
     )
     sigs = scanner.scan_once()

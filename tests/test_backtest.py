@@ -5,7 +5,7 @@ import pytest
 from breakq.backtest import Backtester
 from breakq.config import EngineConfig
 from breakq.data import SyntheticProvider
-from breakq.signals import DonchianBreakout, MomentumPullback, SqueezeBreakout
+from breakq.signals import DonchianBreakout
 
 SYMBOLS = ["ALPHA", "BETA", "GAMMA"]
 VALID_REASONS = {"stop", "stop_gap", "tp1", "target", "end_of_data"}
@@ -16,7 +16,7 @@ def _run(seed: int = 11, bars: int = 2200, min_score: float = 40.0):
     data = {sym: provider.fetch_ohlcv(sym, "1h", limit=bars) for sym in SYMBOLS}
     cfg = EngineConfig()
     cfg.risk.min_score = min_score
-    strategies = [DonchianBreakout(), SqueezeBreakout(), MomentumPullback()]
+    strategies = [DonchianBreakout()]
     return Backtester(strategies, cfg, calendar="crypto").run(data, "1h"), cfg
 
 

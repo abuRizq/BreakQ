@@ -18,7 +18,6 @@ risk:
   # ── Correlation-aware portfolio heat governor (breakq/risk/governor.py) ──
   # Crypto majors are ~one correlation cluster: in a crash N same-direction
   # positions behave as one ~N% bet and stop out together. On 2021-2026 deep
-  # history every catastrophic week of this combo was a full same-direction book
   # (4-5 positions, ~0% win) hitting a correlated reversal -- e.g. 2022-07-25:
   # 10 trades, 30% win, -$7.6k, universe corr 0.81. On AVERAGE correlated
   # concurrency pays, so we cap correlation-adjusted HEAT, not the raw count.
@@ -28,14 +27,12 @@ risk:
   # Rolling realized-loss circuit breaker: the crash also plays out as churn
   # (the named weeks re-open ~10 trades). Pause NEW entries after a fast
   # synchronized hit; auto-release once the window rolls past. Direction-agnostic
-  # (catches long dumps AND short squeezes); causal (realized PnL only).
   heat_brake_loss: 0.03         # pause entries when trailing realized loss > 3% of equity
   heat_brake_lookback: 42       # realized-loss window (~1 week on 4h)
   # Effect (scripts/validate_heat_system.py): on 2021-2026 deep history the
   # governor cuts the WORST week -$30.8k->-$12.8k (-58%), max DD -20.4%->-15.4%
   # (-25%), the named 2022-07 week -$7.6k->-$3.9k (-49%), and LIFTS full Sharpe
   # 1.59->1.65 -- while the validated 2023-2026 window still clears PF>1.5/SH>1.0
-  # in BOTH regimes (DD -14.1%->-12.4%). The lower total return is the explicit
   # cost of crash insurance; risk-adjusted (Sharpe/DD) it holds or improves.
 
 execution:
@@ -45,6 +42,15 @@ execution:
   breakeven_after_tp1: true
   trail_atr_mult: 2.5           # tighter chandelier locks gains on runners
   exit_at_final_target: true
+  tca:
+    enabled: true
+    gamma_constant: 0.2
+    vol_ratio_cap: 3.0
+    simulated_capital: 0.0
+    max_participation_rate: 0.10
+    maker_spread_bps: 1.0
+    taker_spread_bps: 5.0
+    gap_multiplier: 2.0
 
 scan:
   provider: binance
@@ -53,7 +59,7 @@ scan:
   lookback_bars: 420
 
 backtest:
-  initial_equity: 100000000.0
+  initial_equity: 100000.0
   bars: 3000
   warmup_bars: 210
 # start_date: "2024-01-01"
@@ -96,115 +102,39 @@ fundamentals:
 
 # Strategy selection (validated TRUE out-of-sample, Binance 4h, 10 majors).
 #
-# PRODUCTION = 3-WAY COMBO: breakout base + REGIME-GATED momentum overlay +
-# QUALITY-GATED squeeze overlay. The combo clears PF>1.5 / Sharpe>1.0 across BOTH
-# independent regimes (worst-period) and is strictly better risk-adjusted than any
 # subset. Each overlay is causally gated so it diversifies instead of diluting.
 #
 #   profile (2019-2026 deep)        full PF/SH    ret     maxDD   worst-period
 #   breakout-only                   ~1.73/1.95    +214%   -11.4%  1.66/1.91 (P1/P2)
-#   breakout + regime momentum      1.71 / 1.94   +829%   -16.4%  1.63/1.76  PASS
-#   + quality-gated squeeze (PROD)  1.76 / 2.05  +1006%   -15.4%  1.66/1.87  PASS
-#   (raw momentum, no gate)         1.06 / 0.40    drag    -      regime LUCK, fails
-#   (raw squeeze, no gates)         1.22 / 0.45    drag    -      1.19/0.41, fails
 #
-# Squeeze was DISABLED ("it drags") until the quality gates below; tuned, it is a
 # clean accretive 3rd leg (Sharpe 1.94->2.05, +177pp return, drawdown IMPROVED
-# -16.4%->-15.4%, worst-period Sharpe 1.76->1.87). See the SQUEEZE QUALITY block
-# in `squeeze:`. (ci_min widened 40->39 after a combo-level sweep -- see below.)
 #
-# The KEY is the Market Regime Classifier (breakq/signals/regime.py). RAW
-# momentum is regime luck -- tuned on 2025-2026 (PF 2.13) it COLLAPSED to PF 0.97
-# on the held-out 2023-2025. But the regime that pays IS causally detectable: a
 # clean, non-exhausted trend (high Kaufman efficiency ratio, low choppiness,
-# pre-exhaustion ADX). Gating momentum on that regime (er>=0.50, ci<=42, adx<=30)
-# separates winning trades from losing ones CONSISTENTLY in both regimes
-# (scripts/regime_research.py) and turns momentum from a -PF drag into a positive
 # contributor. As an overlay on the robust breakout base it lifts full Sharpe
 # 1.95->2.07 and return +214%->+346% at similar PF (validate it with
-# scripts/validate_regime_system.py; gate tuned by scripts/sweep_regime_combo.py).
 #
 #   breakout:
 #     * max_width_atr 3.5: only break out of TIGHT bases (stored energy); wide
 #       channels (>5 ATR) had PF ~0.95, tight ones ~1.6 -- and this held OOS.
 #     * vol_z_min 1.5: require a genuine volume surge to confirm.
-#   momentum (regime-gated overlay):
-#     * regime_gate true: only fire in the momentum-favourable regime.
-#     * regime_er_min 0.50 / regime_ci_max 42: clean efficient trend, not chop.
 #       (raised 0.25->0.50 -- see the efficiency-floor block below for the why.)
 #     * max_adx 30: skip already-exhausted (parabolic) trends.
-# With the 0.50 efficiency floor, gated momentum now clears PF>1.5 / SH>1.0
-# STANDALONE in all three regimes (2019-21, 2021-23, 2023-25); production runs it
 # as an overlay on the robust breakout base.
-#   squeeze (quality-gated overlay):
 #     * mom_atr_min 0.4: require real release thrust (cut false breakouts).
 #     * ci_min 39 / ci_max 50: fire only when a consolidation is breaking into a
 #       FRESH trend, not into chop and not after the move already ran.
-# (Full why + numbers are in the SQUEEZE QUALITY block in `squeeze:` below.)
 strategies:
   breakout:
-    enabled: true                # PRODUCTION = 3-way combo: breakout base + momentum + squeeze
+    enabled: true
     max_width_atr: 3.5
     vol_z_min: 1.5
-  squeeze:
-    enabled: true               # 3rd overlay leg -- accretive (see SQUEEZE QUALITY block)
-    # SQUEEZE QUALITY GATES (scripts/diagnose_squeeze.py + sweep_squeeze_fix.py).
-    # The raw TTM-style release fired too readily: full PF 1.22 / Sharpe 0.45, a
-    # drag (it was disabled). Trade autopsy on 2019-2026 deep history found two
-    # causal bleed cohorts, both detectable AT the release bar:
-    #   * WEAK-THRUST releases (|momentum| < ~0.5 ATR) = false breakouts (33% win,
-    #     -0.12R); the edge is monotone in release thrust (1-2 ATR = 58% win, +0.47R).
-    #   * NO-FOLLOW-THROUGH: win%/avgR is a HUMP in the choppiness index. ci 38-50
-    #     (consolidation breaking into a FRESH trend) holds ~all the profit (56% win,
-    #     +0.39R); ci > 50 is chop (14% win, -0.74R); ci < 38 = the trend already ran
-    #     (break-even dead weight). So we BAND choppiness, not just cap it.
-    # NB: raising min_squeeze_bars HURTS (the 6-8 bar releases ARE the edge -- "more
-    # stored energy" is a false thesis here); leave it at the default 6.
-    # ci_min 40->39 (scripts/sweep_squeeze_combo.py + validate_squeeze_combo_widen.py):
-    # the standalone sweep set ci_min=40, but standalone P2 carries only 5-9 trades --
-    # too thin to pick a band. Sweeping the gates INSIDE the live combo (~700 trades,
-    # meaningful worst-period) showed the autopsy-flagged 39-40 slice is high quality
-    # (the recovered squeeze trades run +0.46R->+0.57R, win 56%->59%). ci39-50 STRICTLY
-    # dominates ci40-50: combo Sharpe 2.00->2.05, DD -16.4%->-15.4%, worst-period PF
-    # 1.63->1.66, squeeze-leg pnl +$30.9k->+$49.8k. Robust under drop-one-symbol (WIDEN
-    # >= PROD for all 10 coins) and every half-year slice (gain concentrates in the
-    # BEAR 2022H2, SH 0.34->0.67 -- it helps where the book is weakest). 38 adds 2 more
-    # but lower-quality trades, so 39 is the edge of the monotone frontier, not "looser".
-    # Effect: standalone full PF 1.22->2.43, Sharpe 0.45->1.07, DD -11.4%->-5.2%.
-    # As a 3rd combo leg it is ACCRETIVE: full PF 1.71->1.76, Sharpe 1.94->2.05,
-    # return +829%->+1006%, drawdown IMPROVED -16.4%->-15.4%, worst-period Sharpe
-    # 1.76->1.87 (validate: scripts/validate_squeeze_fix.py). Selected on the
-    # WORST of the two independent regimes, monotone across the grid (anti-overfit).
-    mom_atr_min: 0.4            # min |release momentum| in ATRs (thrust / false-breakout floor)
-    ci_min: 39.0               # min choppiness at release (skip trends that already ran)
-    ci_max: 50.0               # max choppiness at release (skip chop / no follow-through)
-  momentum:
-    enabled: true               # regime-gated momentum overlay (see EFFICIENCY FLOOR block)
-    adx_min: 20
-    max_adx: 30                # exhaustion cap: skip late, parabolic trends
-    max_stack_atr: 99.0        # regime classifier owns trend quality now
-    regime_gate: true          # Market Regime Classifier gate (regime.py)
-    # EFFICIENCY FLOOR FIX (scripts/diagnose_momentum.py + sweep_momentum_fix.py):
-    # er_min=0.25 was tuned on the full 2023-2026 blend and was TOO LOOSE for the
-    # modern sub-regime -- it admitted a low-efficiency chop cohort (er 0.25-0.35:
-    # 31% win, -0.22R, -$8.9k) that whipsawed (88% of trades stopped out), giving
-    # momentum-isolated WR 39.7% / Sharpe 0.22 on 2023-05..2025-01. The edge is
-    # MONOTONE in efficiency (er>=0.5 = 67% win, +1.0R). Raising the floor to 0.50
-    # cuts the chop: stop-out rate 88%->76%, momentum-isolated WR 39.7%->52.9%,
-    # Sharpe 0.22->1.20, PF 1.05->2.20, and it now clears PF>1.5/SH>1.0 in ALL
-    # THREE regimes (2019-21, 2021-23, 2023-25). The combo improves too: full
-    # PF 1.59->1.71, Sharpe 1.90->1.94, worst-period 1.58/1.65->1.77/1.76.
-    regime_er_min: 0.50        # min Kaufman efficiency ratio (raised 0.25->0.50)
-    regime_er_max: 1.01        # parabola cap off (>1 = inactive)
-    regime_ci_max: 42.0        # max choppiness index (require a real trend)
 
 # Re-weighted from a ledger feature study: `quality` (breakout-extension hump)
 # and `rs` (cross-sectional rank) were anti-predictive of realized R; `structure`
 # (channel tightness) is the true edge. This weighting was confirmed to hold
-# out-of-sample (the combo result above spans both regimes).
 score_weights:
   trend: 0.20
-  momentum: 0.15
+  velocity: 0.15
   volume: 0.25
   quality: 0.00
   structure: 0.40

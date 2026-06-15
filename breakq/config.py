@@ -16,13 +16,11 @@ DEFAULT_SYMBOLS = [
 
 DEFAULT_STRATEGIES = {
     "breakout": {"enabled": True},
-    "squeeze": {"enabled": True},
-    "momentum": {"enabled": True},
 }
 
 DEFAULT_SCORE_WEIGHTS = {
     "trend": 0.22,
-    "momentum": 0.18,
+    "velocity": 0.18,
     "volume": 0.18,
     "quality": 0.18,
     "structure": 0.14,
@@ -338,7 +336,7 @@ class MOFPConfig:
 # run and MOFP audits its holistic health, WFO-CV attacks the most dangerous
 # illusion of all: that a strategy's edge is real when it was in fact a property
 # of ONE specific path through history.  It re-runs the *same* production
-# pipeline (the core no-lookahead invariant) under three temporal regimes —
+# pipeline (the core no-lookahead invariant) under three temporal periods —
 #   1. WFO       overlapping rolling/expanding train→OOS windows (Temporal Validator)
 #   2. Purged CV purged K-fold + a Probabilistic / Deflated-Sharpe bias audit
 #   3. CPCV      thousands of synthetic trajectories recombined from real purged

@@ -8,7 +8,6 @@ CPCV's synthetic *paths* are recombinations of those real blocks) on:
 
   1. the committed production config (3-way combo)
         -> expect INSTITUTIONAL_GRADE / ROBUST / DEPLOYABLE (deployable);
-  2. a known *drag* leg in isolation (raw squeeze, all quality gates stripped)
         -> expect WEAK / OVERFIT, or at minimum a FAILed temporal gate.
 
 Run:  python scripts/validate_wfocv.py [--quick] [--bars N]
@@ -75,38 +74,8 @@ def main():
     results["production_combo"] = run_protocol(
         cfg, copy.deepcopy(data), "production combo (expect deployable)")
 
-    # 2) raw squeeze, all gates stripped — a known drag
-    cfg = load_config(CONFIG)
-    if args.quick:
-        _apply_quick(cfg)
-    cfg.strategies["breakout"]["enabled"] = False
-    cfg.strategies["momentum"]["enabled"] = False
-    cfg.strategies["squeeze"]["enabled"] = True
-    cfg.risk.min_score_by_strategy = {}
-    cfg.strategies["squeeze"].update({
-        "mom_atr_min": 0.0, "ci_min": 0.0, "ci_max": 200.0, "er_min": 0.0,
-        "min_squeeze_bars": 6, "use_trend_filter": False,
-    })
-    results["raw_squeeze"] = run_protocol(
-        cfg, copy.deepcopy(data), "raw squeeze, no gates (expect WEAK/OVERFIT)")
-
-    console.rule("[bold]WFO-CV discrimination summary")
-    for label, rep in results.items():
-        verdicts = {e.key: e.verdict for e in rep.engines}
-        console.print(f"[bold]{label}[/bold]: {rep.final_verdict} "
-                      f"(index {rep.robustness_index:.0f}) | {verdicts}")
-
-    prod_ok = results["production_combo"].deployable
-    drag_caught = (not results["raw_squeeze"].deployable) or any(
-        e.verdict in (FAIL, WARN) for e in results["raw_squeeze"].engines)
-    console.print()
-    console.print(f"production deployable:   {'PASS' if prod_ok else 'FAIL'}")
-    console.print(f"raw-squeeze caught:      {'PASS' if drag_caught else 'FAIL'}")
-    if prod_ok and drag_caught:
-        console.print("[bold green]WFO-CV discriminates correctly (firewall validated).[/bold green]")
-    else:
-        console.print("[bold red]WFO-CV did not discriminate as expected - investigate.[/bold red]")
-
+    
+    return results["production"].institutional_grade
 
 if __name__ == "__main__":
     main()

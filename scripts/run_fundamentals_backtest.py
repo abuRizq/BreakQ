@@ -33,7 +33,7 @@ from breakq.fundamentals import FundamentalFilter
 from breakq.fundamentals.events import EventCalendar
 from breakq.fundamentals.news import FileNewsProvider
 from breakq.ledger import LedgerWriter, load_raw, reconstruct_ledger
-from breakq.signals import DonchianBreakout, MomentumPullback, SqueezeBreakout
+from breakq.signals import DonchianBreakout
 
 # Import the news generator
 from generate_historical_news import generate_headlines
@@ -135,7 +135,7 @@ def run_pipeline(seed: int = 42, bars: int = 3000) -> dict:
     cfg_base.risk.min_score = 55.0
     cfg_base.backtest.bars = bars
     cfg_base.ledger.include_vetoed = True
-    strategies = [DonchianBreakout(), SqueezeBreakout(), MomentumPullback()]
+    strategies = [DonchianBreakout()]
 
     ledger_base_path = "output/ledger/backtest_baseline.jsonl"
     ledger_base = LedgerWriter(ledger_base_path, buffer_size=50)
@@ -182,7 +182,7 @@ def run_pipeline(seed: int = 42, bars: int = 3000) -> dict:
     ledger_fund_path = "output/ledger/backtest_fundamentals.jsonl"
     ledger_fund = LedgerWriter(ledger_fund_path, buffer_size=50)
 
-    strategies_fund = [DonchianBreakout(), SqueezeBreakout(), MomentumPullback()]
+    strategies_fund = [DonchianBreakout()]
     bt_fund = Backtester(strategies_fund, cfg_fund, calendar="crypto",
                           ledger=ledger_fund, fundamentals=flt)
     result_fund = bt_fund.run(data, "4h")

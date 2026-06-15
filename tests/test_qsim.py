@@ -123,15 +123,6 @@ def test_significance_fail_below_trade_floor():
     assert any("floor" in r for r in rep.reasons)
 
 
-def test_significance_warns_on_thin_leg():
-    # 50 strong breakout trades (significant) + a 5-trade squeeze overlay (thin)
-    trades = ([mk_trade(strategy="breakout", r=1.0) for _ in range(34)]
-              + [mk_trade(strategy="breakout", pnl=-100, r=-1.0) for _ in range(16)]
-              + [mk_trade(strategy="squeeze", r=1.0) for _ in range(5)])
-    rep = SignificanceGate(EngineConfig().qsim.significance, seed=1).run(mk_eval(trades=trades))
-    assert rep.verdict == WARN
-    assert "squeeze" in rep.metrics["leg_counts"]
-    assert rep.details["thin_legs"].get("squeeze") == 5
 
 
 def test_significance_warns_when_mean_r_not_significant():
@@ -190,11 +181,6 @@ def test_perturbation_skips_without_tunable_params():
     assert rep.verdict == SKIP
 
 
-def test_numeric_params_filters_sentinels_bools_zeros():
-    cfg_strats = {"momentum": {"enabled": True, "regime_er_min": 0.5, "max_stack_atr": 99.0,
-                               "regime_gate": True, "trend_slope_bars": 0}}
-    out = numeric_params(cfg_strats)
-    assert out == {"momentum": {"regime_er_min": 0.5}}
 
 
 # ───────────────────────── walk-forward ────────────────────────────

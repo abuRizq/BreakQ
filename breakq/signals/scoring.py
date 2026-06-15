@@ -40,7 +40,7 @@ def grade(score: float) -> str:
 
 
 def rs_rank(frames: dict[str, pd.DataFrame]) -> pd.DataFrame:
-    """Cross-sectional percentile rank of risk-adjusted momentum per bar.
+    """Cross-sectional percentile rank of risk-adjusted velocity per bar.
 
     Returns a DataFrame (index = union of timestamps, columns = symbols)
     with values in (0, 1]. With fewer than two symbols ranking is

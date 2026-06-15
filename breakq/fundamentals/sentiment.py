@@ -25,7 +25,7 @@ PHRASES: dict[str, float] = {
     "etf approval": 2.5,
     "etf inflows": 1.5,
     "rate cut": 1.5,
-    "short squeeze": 1.5,
+    "short cover": 1.5,
     "all time low": -2.0,
     "all-time low": -2.0,
     "record low": -2.0,

@@ -23,9 +23,9 @@ with open(path, "r", encoding="utf-8") as fh:
                 "strategy": row["signal"]["strategy"],
                 "direction": row["signal"]["direction"],
                 "score": row["scoring"]["composite_score"],
-                "adx": f["momentum_trend"]["adx"],
-                "rsi": f["momentum_trend"]["rsi"],
-                "vol_z": f["momentum_trend"]["vol_z"],
+                "adx": f["velocity_trend"]["adx"],
+                "rsi": f["velocity_trend"]["rsi"],
+                "vol_z": f["velocity_trend"]["vol_z"],
                 "natr_rank": f["volatility"]["natr_rank"],
                 "rs_rank": f["cross_sectional"]["rs_rank"],
             }
@@ -54,7 +54,7 @@ def pf(d):
 # Spearman-ish: correlation of each feature with R
 print("=== feature correlation with R (filled trades) ===")
 feats = ["score", "adx", "rsi", "vol_z", "natr_rank", "rs_rank", "chan_w",
-         "c_trend", "c_momentum", "c_volume", "c_quality", "c_structure", "c_rs"]
+         "c_trend", "c_velocity", "c_volume", "c_quality", "c_structure", "c_rs"]
 for f in feats:
     if f in df and df[f].notna().sum() > 10:
         c = df[[f, "r"]].dropna()

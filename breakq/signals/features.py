@@ -28,7 +28,7 @@ def enrich(df: pd.DataFrame) -> pd.DataFrame:
     out["vol_z"] = zscore(v, 50)
     out["natr"] = out["atr"] / c
     out["natr_rank"] = percentile_rank(out["natr"], 100)
-    # risk-adjusted momentum for cross-sectional relative-strength ranking
+    # risk-adjusted velocity for cross-sectional relative-strength ranking
     ret = c.pct_change()
     denom = ret.rolling(63).std(ddof=0) * np.sqrt(63)
     out["rs_mom"] = c.pct_change(63) / denom.where(denom > 0)

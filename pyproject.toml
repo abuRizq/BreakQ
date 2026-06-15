@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "breakq"
 version = "0.1.0"
-description = "BreakQ - autonomous quantitative breakout & momentum trading signal engine"
+description = "BreakQ - autonomous quantitative breakout trading signal engine"
 readme = "README.md"
 requires-python = ">=3.10"
 license = { text = "MIT" }

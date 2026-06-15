@@ -34,7 +34,7 @@ log = logging.getLogger(__name__)
 console = Console()
 
 BANNER = (
-    f"BreakQ v{__version__} - quantitative breakout & momentum signal engine. "
+    f"BreakQ v{__version__} - quantitative breakout signal engine. "
     "Research/educational tool: simulated execution only, not financial advice."
 )
 
@@ -475,7 +475,7 @@ def cmd_wfocv(cfg: EngineConfig, args) -> int:
 
     Three engines (overlapping walk-forward, purged K-fold + bias audit, and
     combinatorial purged CV) re-run the production pipeline on REAL data under
-    adversarial temporal regimes and fold into one deterministic institutional
+    adversarial temporal periods and fold into one deterministic institutional
     verdict.  Exit code is 0 for INSTITUTIONAL_GRADE / ROBUST / DEPLOYABLE and 1
     for WEAK / OVERFIT so it can gate a promotion / CI pipeline.
     """

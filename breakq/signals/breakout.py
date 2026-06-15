@@ -1,4 +1,4 @@
-"""Donchian channel breakout with volume, trend-regime and ADX filters.
+"""Donchian channel breakout with volume, trend-filter and ADX filters.
 
 Long: first close above the prior N-bar high (channel shifted by one bar so
 the current bar cannot define its own breakout level), confirmed by a volume
@@ -55,13 +55,13 @@ class DonchianBreakout(Strategy):
         s = 1 if direction == "long" else -1
         atr_v = nz(row["atr"])
         if atr_v <= 0:
-            return {"trend": 0.0, "momentum": 0.0, "volume": 0.0, "quality": 0.0, "structure": 0.0}
+            return {"trend": 0.0, "velocity": 0.0, "volume": 0.0, "quality": 0.0, "structure": 0.0}
         level = nz(row["bo_hi"]) if s == 1 else nz(row["bo_lo"])
         ext = s * (nz(row["close"]) - level) / atr_v
         width = (nz(row["bo_hi"]) - nz(row["bo_lo"])) / atr_v
         return {
             "trend": sig01(s * (nz(row["close"]) - nz(row["ema_trend"])) / (3.0 * atr_v)),
-            "momentum": clip01((nz(row["adx"]) - 15.0) / 30.0),
+            "velocity": clip01((nz(row["adx"]) - 15.0) / 30.0),
             "volume": clip01(nz(row["vol_z"]) / 3.0),
             # best breakouts close decisively but not over-extended (~0.5 ATR beyond)
             "quality": hump(ext, 0.5, 0.45),
