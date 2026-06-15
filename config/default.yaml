@@ -288,3 +288,63 @@ mofp:
     w_profit_factor: 1.0
     w_trades: 0.7
     w_concentration: 0.9
+
+# ── WFO-CV: Hybrid Cross-Validation & Temporal Isolation Engine ──────────────
+# The institutional temporal firewall, layered ABOVE a single backtest. Three
+# engines re-run the production pipeline on REAL data under adversarial temporal
+# regimes (CPCV's synthetic *paths* are recombinations of real blocks, never
+# fabricated prices) and fold into one deterministic 5-level verdict:
+# INSTITUTIONAL_GRADE / ROBUST / DEPLOYABLE / WEAK / OVERFIT.  Run: `breakq wfocv`
+# (the command auto-fetches enough history to honor the 24/6-month windows;
+# engines adapt downward if the universe is shorter).
+wfocv:
+  enabled: true
+  seed: 7                        # RNG seed -> CPCV path sampling is reproducible
+  institutional_floor: 80.0      # all-PASS & robustness index >= this -> INSTITUTIONAL_GRADE
+  robust_floor: 65.0             # all-PASS & index >= this -> ROBUST
+  deployable_floor: 50.0         # no-FAIL & index >= this -> DEPLOYABLE
+  overfit_ceiling: 35.0          # a FAIL with index below this -> OVERFIT (else WEAK)
+  # 1) Overlapping Walk-Forward Optimizer (the Temporal Validator): rolling/
+  #    expanding 24m->6m train->OOS folds advanced 6m at a time; the edge must
+  #    keep positive expectancy across sequential, unseen phases.
+  walkforward:
+    enabled: true
+    train_months: 24.0           # in-sample window length
+    test_months: 6.0             # out-of-sample window length
+    step_months: 6.0             # advance per fold (overlap = train - step)
+    scheme: rolling              # rolling (fixed train) | anchored (expanding train)
+    metric: sharpe
+    min_oos_expectancy: 0.0      # mean OOS avg-R must strictly exceed this
+    min_positive_fraction: 0.60  # >= this share of OOS folds must be net-positive
+    min_wfe: 0.30                # walk-forward efficiency floor = mean(OOS)/mean(IS)
+    oos_sharpe_floor: 0.0        # mean OOS metric hard floor (collapse => FAIL)
+    max_degradation: 0.75        # max mean fractional IS->OOS drop before WARN
+    min_oos_trades: 5            # OOS folds thinner than this are non-evaluable
+  # 2) Purged K-Fold CV & Bias Audit: purged/embargoed OOS folds + the
+  #    Probabilistic & Deflated Sharpe Ratio (sample-length, tail-shape and
+  #    multiple-testing haircuts). DSR below floor = over-fit signature => FAIL.
+  purged_cv:
+    enabled: true
+    n_folds: 6
+    embargo_frac: 0.01           # leakage gap trimmed at each fold seam
+    purge_bars: 0                # extra bars per fold edge (0 => warmup-driven)
+    n_trials: 0                  # multiple-testing trials for the DSR (0 => use n_folds)
+    min_psr: 0.90                # Probabilistic Sharpe floor P[SR>0]
+    min_dsr: 0.50                # Deflated Sharpe floor (multiple-testing-adjusted) => FAIL below
+    min_positive_fraction: 0.55
+    metric: sharpe
+  # 3) Combinatorial Purged CV (the Path Simulator): recombine purged real OOS
+  #    blocks into hundreds-to-thousands of synthetic trajectories; the OOS
+  #    Sharpe/Max-DD *distribution* proves the alpha is path-robust, not luck.
+  cpcv:
+    enabled: true
+    n_groups: 12                 # N contiguous purged real blocks (C(12,6)=924 paths)
+    test_groups: 6               # k blocks recombined per synthetic path
+    embargo_frac: 0.01
+    purge_bars: 0
+    max_paths: 5000              # hard cap on enumerated/sampled paths
+    target_paths: 1000           # top up with seeded block-bootstrap to reach this
+    min_group_bars: 0            # min bars/block (0 => warmup_bars + 60); N shrinks if short
+    min_profitable_fraction: 0.60  # >= this share of paths net-positive => robust
+    min_median_sharpe: 0.30      # median path Sharpe floor (collapse => FAIL)
+    drawdown_ruin: 0.40          # 5th-pctile path Max-DD worse than this => tail-risk FAIL
