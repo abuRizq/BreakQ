@@ -332,6 +332,87 @@ class MOFPConfig:
     penalty: MOFPPenaltyConfig = field(default_factory=MOFPPenaltyConfig)
 
 
+# ── WFO-CV: Hybrid Cross-Validation & Temporal Isolation Engine ──────────────
+# A statistically rigorous, institutional-grade validation protocol that sits
+# ABOVE a single backtest.  Where QSIM perturbs the inputs of one chronological
+# run and MOFP audits its holistic health, WFO-CV attacks the most dangerous
+# illusion of all: that a strategy's edge is real when it was in fact a property
+# of ONE specific path through history.  It re-runs the *same* production
+# pipeline (the core no-lookahead invariant) under three temporal regimes —
+#   1. WFO       overlapping rolling/expanding train→OOS windows (Temporal Validator)
+#   2. Purged CV purged K-fold + a Probabilistic / Deflated-Sharpe bias audit
+#   3. CPCV      thousands of synthetic trajectories recombined from real purged
+#                OOS blocks (Path Simulator) → an OOS metric *distribution*
+# — and folds them into one deterministic institutional verdict.  All slicing is
+# on REAL historical data (the synthetic *paths* of CPCV are recombinations of
+# real blocks, never fabricated prices).  See breakq/wfocv/ for the engines.
+@dataclass
+class WFOCVWalkForwardConfig:
+    """Engine 1 — Overlapping Walk-Forward Optimizer (the Temporal Validator)."""
+    enabled: bool = True
+    train_months: float = 24.0       # in-sample window length
+    test_months: float = 6.0         # out-of-sample (OOS) window length
+    step_months: float = 6.0         # advance per fold (overlap = train - step months)
+    scheme: str = "rolling"          # rolling (fixed-length train) | anchored (expanding train)
+    metric: str = "sharpe"           # primary degradation metric
+    min_oos_expectancy: float = 0.0  # mean OOS avg-R must strictly exceed this
+    min_positive_fraction: float = 0.60  # >= this share of OOS folds must be net-positive
+    min_wfe: float = 0.30            # walk-forward efficiency floor = mean(OOS)/mean(IS)
+    oos_sharpe_floor: float = 0.0    # mean OOS metric hard floor (collapse => FAIL)
+    max_degradation: float = 0.75    # max mean fractional IS->OOS metric drop before WARN
+    min_oos_trades: int = 5          # OOS folds with fewer trades are non-evaluable
+
+
+@dataclass
+class WFOCVPurgedConfig:
+    """Engine 2 — Purged K-Fold CV & Bias Audit (PSR / Deflated Sharpe Ratio).
+
+    Purged K-fold removes boundary leakage; the audit then haircuts the observed
+    Sharpe for non-normality AND for multiple-testing selection bias (the
+    Deflated Sharpe Ratio), the canonical defence against an over-fit headline.
+    """
+    enabled: bool = True
+    n_folds: int = 6                 # contiguous purged OOS folds across the timeline
+    embargo_frac: float = 0.01       # embargo as a fraction of fold bars (leakage gap at the seam)
+    purge_bars: int = 0              # extra bars trimmed at each fold edge (0 => warmup-driven)
+    n_trials: int = 0                # multiple-testing trial count for the DSR (0 => use n_folds)
+    min_psr: float = 0.90            # Probabilistic Sharpe floor P[SR>0]; below => not significant
+    min_dsr: float = 0.50            # Deflated Sharpe floor (multiple-testing-adjusted) => FAIL below
+    min_positive_fraction: float = 0.55  # >= this share of folds net-positive
+    metric: str = "sharpe"
+
+
+@dataclass
+class WFOCVCPCVConfig:
+    """Engine 3 — Combinatorial Purged Cross-Validation (the Path Simulator)."""
+    enabled: bool = True
+    n_groups: int = 12               # N contiguous purged blocks of the real timeline
+    test_groups: int = 6             # k blocks recombined per synthetic path => C(N,k) paths
+    embargo_frac: float = 0.01       # embargo trimmed at each block's trailing seam
+    purge_bars: int = 0              # extra bars trimmed per block edge (0 => warmup-driven)
+    max_paths: int = 5000            # hard cap on enumerated/sampled paths
+    target_paths: int = 1000         # top up with seeded block-bootstrap resamples to reach this
+    min_group_bars: int = 0          # min bars/block (0 => warmup_bars + 60); N shrinks if history is short
+    min_profitable_fraction: float = 0.60  # >= this share of paths net-positive => robust
+    min_median_sharpe: float = 0.30  # median path Sharpe floor (collapse => FAIL)
+    drawdown_ruin: float = 0.40      # 5th-percentile path MaxDD worse than this => tail-risk FAIL
+
+
+@dataclass
+class WFOCVConfig:
+    enabled: bool = True
+    seed: int = 7                    # RNG seed -> CPCV path sampling is reproducible
+    # Final-verdict banding over the composite robustness index (0-100).  These
+    # produce the deterministic 5-level institutional verdict.
+    institutional_floor: float = 80.0  # all-PASS & index >= this => INSTITUTIONAL_GRADE
+    robust_floor: float = 65.0         # all-PASS & index >= this => ROBUST
+    deployable_floor: float = 50.0     # no-FAIL & index >= this => DEPLOYABLE
+    overfit_ceiling: float = 35.0      # a FAIL with index below this => OVERFIT (else WEAK)
+    walkforward: WFOCVWalkForwardConfig = field(default_factory=WFOCVWalkForwardConfig)
+    purged_cv: WFOCVPurgedConfig = field(default_factory=WFOCVPurgedConfig)
+    cpcv: WFOCVCPCVConfig = field(default_factory=WFOCVCPCVConfig)
+
+
 @dataclass
 class EngineConfig:
     risk: RiskConfig = field(default_factory=RiskConfig)
@@ -344,6 +425,7 @@ class EngineConfig:
     fundamentals: FundamentalsConfig = field(default_factory=FundamentalsConfig)
     qsim: QSIMConfig = field(default_factory=QSIMConfig)
     mofp: MOFPConfig = field(default_factory=MOFPConfig)
+    wfocv: WFOCVConfig = field(default_factory=WFOCVConfig)
     strategies: dict = field(default_factory=lambda: {k: dict(v) for k, v in DEFAULT_STRATEGIES.items()})
     score_weights: dict = field(default_factory=lambda: dict(DEFAULT_SCORE_WEIGHTS))
 

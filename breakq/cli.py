@@ -470,6 +470,67 @@ def cmd_fitness(cfg: EngineConfig, args) -> int:
     return 1 if (report.non_viable or report.rejected) else 0
 
 
+def cmd_wfocv(cfg: EngineConfig, args) -> int:
+    """Run the WFO-CV Hybrid Cross-Validation & Temporal Isolation protocol.
+
+    Three engines (overlapping walk-forward, purged K-fold + bias audit, and
+    combinatorial purged CV) re-run the production pipeline on REAL data under
+    adversarial temporal regimes and fold into one deterministic institutional
+    verdict.  Exit code is 0 for INSTITUTIONAL_GRADE / ROBUST / DEPLOYABLE and 1
+    for WEAK / OVERFIT so it can gate a promotion / CI pipeline.
+    """
+    from .timeframes import bars_per_year
+    from .wfocv import WFOCVHarness, WFOCVProtocol, render_console, write_workspace
+
+    if not cfg.wfocv.enabled:
+        console.print("[yellow]wfocv.enabled is false in config; enabling for this run.[/yellow]")
+        cfg.wfocv.enabled = True
+
+    # Honor the 24/6/6-month windows: fetch enough real history (train + test +
+    # a couple of steps) unless the user pinned --bars or a date range.  The
+    # engines still adapt downward if the universe is shorter than requested.
+    w = cfg.wfocv.walkforward
+    if getattr(args, "bars", None) is None and not (cfg.backtest.start_date or cfg.backtest.end_date):
+        cal = "equities" if cfg.scan.provider == "yahoo" else "crypto"
+        bpm = bars_per_year(cfg.scan.timeframe, cal) / 12.0
+        needed_months = w.train_months + w.test_months + 2.0 * w.step_months
+        required = int(needed_months * bpm * 1.1)
+        if required > cfg.backtest.bars:
+            log.info("wfocv: bumping fetch from %d to %d bars to honor %.0f-month windows",
+                     cfg.backtest.bars, required, needed_months)
+            cfg.backtest.bars = min(required, 12000)
+
+    # --quick: shrink the budget for a fast first pass.
+    if getattr(args, "quick", False):
+        cfg.wfocv.purged_cv.n_folds = min(cfg.wfocv.purged_cv.n_folds, 4)
+        cfg.wfocv.cpcv.n_groups = min(cfg.wfocv.cpcv.n_groups, 8)
+        cfg.wfocv.cpcv.target_paths = min(cfg.wfocv.cpcv.target_paths, 300)
+        log.info("wfocv: --quick reduced the validation budget")
+
+    data, provider = _fetch_universe(cfg, args)
+    if not data:
+        console.print("[red]no data available for any symbol[/red]")
+        return 1
+
+    harness = WFOCVHarness(cfg, data, timeframe=cfg.scan.timeframe, calendar=provider.calendar)
+    protocol = WFOCVProtocol(harness, cfg)
+    console.print(
+        f"[dim]Running WFO-CV over {len(data)} assets x {harness.n_bars()} bars "
+        f"(~{harness.span_months():.0f} months, {cfg.scan.timeframe}); this runs many "
+        f"backtests across time slices and may take a few minutes...[/dim]"
+    )
+    report = protocol.run(progress=lambda stage: console.print(f"  [dim]- {stage}[/dim]"))
+
+    render_console(report, console)
+    out = write_workspace(report, cfg.paths.runs_dir)
+    arts = out["artifacts"]
+    console.print(f"\n[bold]wfocv workspace[/bold] -> {out['root']}")
+    console.print(f"  [cyan]machine[/cyan] {arts['machine']['wfocv']}")
+    console.print(f"  [cyan]agent[/cyan]   {arts['agent']['summary']}")
+    console.print(f"  [cyan]human[/cyan]   {arts['human']['report']} | {arts['human']['tearsheet']}")
+    return 0 if report.deployable else 1
+
+
 def cmd_news(cfg: EngineConfig, args) -> int:
     """Inspect the fundamental/news state of the configured universe."""
     fcfg = cfg.fundamentals
@@ -582,6 +643,18 @@ def main(argv: list[str] | None = None) -> int:
     p_fit.add_argument("--end", metavar="YYYY-MM-DD",
                        help="evaluation end date (inclusive, UTC)")
 
+    p_wfocv = sub.add_parser(
+        "wfocv", help="run the WFO-CV hybrid cross-validation & temporal isolation protocol")
+    _add_common(p_wfocv)
+    p_wfocv.add_argument("--bars", type=int, help="history length in bars (default: auto from windows)")
+    p_wfocv.add_argument("--no-cache", action="store_true", help="bypass the data cache")
+    p_wfocv.add_argument("--quick", action="store_true",
+                         help="reduced validation budget for a fast pass")
+    p_wfocv.add_argument("--start", metavar="YYYY-MM-DD",
+                         help="evaluation start date (inclusive, UTC)")
+    p_wfocv.add_argument("--end", metavar="YYYY-MM-DD",
+                         help="evaluation end date (inclusive, UTC)")
+
     p_news = sub.add_parser("news", help="inspect fundamental/news state per symbol")
     _add_common(p_news)
 
@@ -594,7 +667,7 @@ def main(argv: list[str] | None = None) -> int:
 
     handlers = {"scan": cmd_scan, "run": cmd_run, "paper": cmd_paper,
                 "backtest": cmd_backtest, "qsim": cmd_qsim, "fitness": cmd_fitness,
-                "news": cmd_news}
+                "wfocv": cmd_wfocv, "news": cmd_news}
     return handlers[args.cmd](cfg, args)
 
 
