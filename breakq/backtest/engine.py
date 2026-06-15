@@ -129,7 +129,7 @@ class Backtester:
                                 )
                                 self.ledger.write(row)
                             continue
-                        if sig.score < cfg.risk.min_score:
+                        if sig.score < cfg.risk.score_floor(strat.name):
                             # HOOK 1: Write VETOED signal row
                             if cfg.ledger.include_vetoed:
                                 row = build_signal_row(

@@ -74,8 +74,16 @@ def main():
     cfg.strategies["breakout"]["enabled"] = False
     cfg.strategies["momentum"]["enabled"] = False
     cfg.strategies["squeeze"]["enabled"] = True
-    # strip the quality gates -> raw TTM release (the historical drag)
-    cfg.strategies["squeeze"].update({"mom_atr_min": 0.0, "ci_min": 0.0, "ci_max": 200.0})
+    # strip ALL quality gates AND the per-strategy score floor -> raw TTM release
+    # at the standard global cutoff (the historical drag).  The prod config now
+    # carries a squeeze redesign (er floor, trend filter, min_squeeze_bars=3) and
+    # a squeeze score floor of 45; the raw-drag arm must reset every one of those,
+    # else it inherits the tuned overlay and no longer represents the fragile leg.
+    cfg.risk.min_score_by_strategy = {}
+    cfg.strategies["squeeze"].update({
+        "mom_atr_min": 0.0, "ci_min": 0.0, "ci_max": 200.0, "er_min": 0.0,
+        "min_squeeze_bars": 6, "use_trend_filter": False,
+    })
     results["raw_squeeze"] = run_matrix(cfg, copy.deepcopy(data), "raw squeeze, no gates (expect FRAGILE)")
 
     # 3) concentrated universe — invite the Asset-Bias Shield to bite

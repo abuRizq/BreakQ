@@ -17,15 +17,31 @@ bleeds via two cohorts, both causally detectable AT the release bar:
     choppiness index: ci 38-50 (consolidation breaking into a fresh trend) is
     56% win / +0.39R and holds ~all the profit; ci > ~50 is 14% win / -0.74R;
     ci < ~38 (the trend already ran) is break-even. `ci_min`/`ci_max` bound it.
-NB: raising `min_squeeze_bars` HURTS -- the freshest releases (6-8 bars) are the
-edge; "more stored energy" is a false thesis on this universe. Leave it at 6.
+  * LOW-EFFICIENCY releases (Kaufman efficiency ratio near 0) break into chop
+    rather than a clean trend -- the SAME failure the regime classifier fixed for
+    momentum. `er_min` is a cross-regime trend-quality floor: it lifts the worst
+    (old-regime) profit factor monotonically (er 0.0->0.45 raises combo
+    worst-period PF 1.47->1.60) and is what lets the squeeze run as a genuine
+    high-frequency overlay without the old-regime bleed.
+
+High-frequency redesign (2026-06-15, the CTO frequency mandate): the legacy
+single-tier release at `min_squeeze_bars`=6 + the narrow hand-tuned `ci` band
+(39-50) was too sparse to be a real overlay (7 trades in the recent 3000-bar
+window).  The redesigned gate replaces the narrow band with a ONE-SIDED toxic-
+chop cap (`ci_max` only, fewer curve-fit degrees of freedom), a fresher release
+window (`min_squeeze_bars`=3), the trend-alignment filter, the thrust floor, and
+the new efficiency-ratio floor.  On the recent window that lifts the standalone
+squeeze 7 -> 51 trades at PF 2.6 while the combo's deep-history worst-period PF
+holds at 1.50 (the project's anti-overfit bar).  See `scripts/sweep_squeeze_er.py`
+and `scripts/validate_squeeze_redesign.py` for the full frontier.
 """
 from __future__ import annotations
 
 import pandas as pd
 
-from ..indicators import (bollinger, choppiness_index, donchian, keltner,
-                          linreg_endpoint, sma, streak_true)
+from ..indicators import (bollinger, choppiness_index, donchian,
+                          efficiency_ratio, keltner, linreg_endpoint, sma,
+                          streak_true)
 from .base import Strategy, clip01, nz, sig01
 
 
@@ -44,6 +60,8 @@ class SqueezeBreakout(Strategy):
         "ci_n": 14,            # choppiness-index lookback
         "ci_min": 0.0,         # min choppiness at release (skip already-run trends)
         "ci_max": 200.0,       # max choppiness at release (skip chop / no follow-through)
+        "er_n": 20,            # Kaufman efficiency-ratio lookback
+        "er_min": 0.0,         # min efficiency ratio at release (cross-regime trend-quality floor)
     }
 
     def compute(self, fdf: pd.DataFrame) -> tuple[pd.Series, pd.Series, pd.DataFrame]:
@@ -70,7 +88,10 @@ class SqueezeBreakout(Strategy):
         ci = choppiness_index(h, l, c, int(p["ci_n"]))
         fdf["sq_ci"] = ci
         ci_ok = (ci >= float(p["ci_min"])) & (ci <= float(p["ci_max"]))
-        quality = thrust_ok & ci_ok
+        er = efficiency_ratio(c, int(p["er_n"]))
+        fdf["sq_er"] = er
+        er_ok = er >= float(p["er_min"])
+        quality = thrust_ok & ci_ok & er_ok
 
         released = (
             on.shift(1, fill_value=False)

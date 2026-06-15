@@ -40,6 +40,15 @@ class RiskConfig:
     max_open_positions: int = 5
     qty_step: float = 0.0               # round qty down to this step (0 = no rounding)
     min_score: float = 55.0             # minimum composite score to act on
+    # Optional per-strategy override of ``min_score`` (strategy name -> floor).
+    # A single global cutoff is a blunt instrument: strategies have different
+    # composite-score distributions, so an overlay that legitimately scores
+    # lower (the squeeze score is structure-dominated and centres ~50) gets
+    # starved by a one-size gate while the base legs sail through.  This lets a
+    # leg use its own floor WITHOUT touching the validated qualification of the
+    # others.  Any strategy not listed falls back to ``min_score``; empty by
+    # default (bit-identical to the global cutoff).
+    min_score_by_strategy: dict = field(default_factory=dict)
     allow_short: bool = True
     # ── correlation-aware portfolio heat governor (off by default) ──
     # Caps effective heat H = sqrt(w' C w): the correlation-adjusted sum of open
@@ -53,6 +62,11 @@ class RiskConfig:
     # book takes a fast synchronized hit (a correlation crash materializing).
     heat_brake_loss: float = 0.0        # 0 = off; pause entries when trailing realized loss > this fraction of equity
     heat_brake_lookback: int = 42       # trailing bars for the realized-loss window (~1 week on 4h)
+
+    def score_floor(self, strategy_name: str) -> float:
+        """Minimum composite score for `strategy_name` (per-strategy override
+        of `min_score`, falling back to the global cutoff)."""
+        return float(self.min_score_by_strategy.get(strategy_name, self.min_score))
 
 
 # ── TCA: Transaction Cost Analysis (Almgren-Chriss market-impact model) ──────

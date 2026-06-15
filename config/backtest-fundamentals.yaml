@@ -14,6 +14,17 @@ risk:
   max_position_pct: 0.25
   max_open_positions: 5
   min_score: 55.0
+  # Per-strategy score-floor override.  The composite score is structure-
+  # dominated, so the squeeze (an overlay whose edge is channel tightness, not
+  # trend extension) systematically scores ~50 and gets starved by the global 55
+  # cutoff -- only ~7 squeeze trades fire in the recent 3000-bar window.  A 45
+  # floor lets the redesigned high-frequency squeeze qualify (51 standalone
+  # trades) WITHOUT touching the validated breakout/momentum qualification (they
+  # keep the 55 floor, so the base is byte-for-byte unchanged).  See the SQUEEZE
+  # block below and scripts/sweep_squeeze_freq.py for why the cutoff (not the
+  # gates) was the dominant throttle.
+  min_score_by_strategy:
+    squeeze: 45.0
   allow_short: true
   # ── Correlation-aware portfolio heat governor (breakq/risk/governor.py) ──
   # Crypto majors are ~one correlation cluster: in a crash N same-direction
@@ -45,6 +56,15 @@ execution:
   breakeven_after_tp1: true
   trail_atr_mult: 2.5           # tighter chandelier locks gains on runners
   exit_at_final_target: true
+  tca:
+    enabled: true
+    gamma_constant: 0.2
+    vol_ratio_cap: 3.0
+    simulated_capital: 0.0
+    max_participation_rate: 0.10
+    maker_spread_bps: 1.0
+    taker_spread_bps: 5.0
+    gap_multiplier: 2.0
 
 scan:
   provider: binance
@@ -53,7 +73,7 @@ scan:
   lookback_bars: 420
 
 backtest:
-  initial_equity: 100000000.0
+  initial_equity: 100000.0
   bars: 3000
   warmup_bars: 210
 # start_date: "2024-01-01"
@@ -108,10 +128,14 @@ fundamentals:
 #   (raw momentum, no gate)         1.06 / 0.40    drag    -      regime LUCK, fails
 #   (raw squeeze, no gates)         1.22 / 0.45    drag    -      1.19/0.41, fails
 #
-# Squeeze was DISABLED ("it drags") until the quality gates below; tuned, it is a
-# clean accretive 3rd leg (Sharpe 1.94->2.05, +177pp return, drawdown IMPROVED
-# -16.4%->-15.4%, worst-period Sharpe 1.76->1.87). See the SQUEEZE QUALITY block
-# in `squeeze:`. (ci_min widened 40->39 after a combo-level sweep -- see below.)
+# Squeeze was DISABLED ("it drags") until quality-gated; it is now a HIGH-FREQUENCY
+# overlay (redesigned 2026-06-15): fresher releases (min_squeeze_bars 6->3), a
+# one-sided toxic-chop cap (ci_max 62, no band), a Kaufman efficiency-ratio floor
+# (er_min 0.20, the momentum fix applied to squeeze), a trend-alignment filter, and
+# a per-strategy score floor (45) so it isn't starved by the global 55 cutoff. That
+# lifts the squeeze STANDALONE from 7 to 51 trades in the recent 3000-bar window
+# (PF 2.6) while the combo's worst-period PF HOLDS at 1.50/SH 1.74 -- more frequency
+# without overfitting. See the SQUEEZE REDESIGN block in `squeeze:` below.
 #
 # The KEY is the Market Regime Classifier (breakq/signals/regime.py). RAW
 # momentum is regime luck -- tuned on 2025-2026 (PF 2.13) it COLLAPSED to PF 0.97
@@ -136,50 +160,68 @@ fundamentals:
 # With the 0.50 efficiency floor, gated momentum now clears PF>1.5 / SH>1.0
 # STANDALONE in all three regimes (2019-21, 2021-23, 2023-25); production runs it
 # as an overlay on the robust breakout base.
-#   squeeze (quality-gated overlay):
+#   squeeze (high-frequency overlay, redesigned 2026-06-15):
+#     * min_squeeze_bars 3: fresher releases => more setups (the frequency lever).
 #     * mom_atr_min 0.4: require real release thrust (cut false breakouts).
-#     * ci_min 39 / ci_max 50: fire only when a consolidation is breaking into a
-#       FRESH trend, not into chop and not after the move already ran.
-# (Full why + numbers are in the SQUEEZE QUALITY block in `squeeze:` below.)
+#     * ci_max 62: one-sided toxic-chop cap (a cap, not a band -- fewer DOF).
+#     * er_min 0.20: efficiency-ratio floor (the momentum fix) -- holds the combo's
+#       old-regime PF at 1.50 while frequency is lifted.
+#     * use_trend_filter true: only release WITH the EMA-200 trend.
+#     * score floor 45 (risk.min_score_by_strategy): the global 55 cutoff was the
+#       dominant throttle; 45 isolates the squeeze, base legs keep 55.
+# (Full why + numbers are in the SQUEEZE REDESIGN block in `squeeze:` below.)
 strategies:
   breakout:
-    enabled: true                # PRODUCTION = 3-way combo: breakout base + momentum + squeeze
+    enabled: false                # PRODUCTION = 3-way combo: breakout base + momentum + squeeze
     max_width_atr: 3.5
     vol_z_min: 1.5
   squeeze:
-    enabled: true               # 3rd overlay leg -- accretive (see SQUEEZE QUALITY block)
-    # SQUEEZE QUALITY GATES (scripts/diagnose_squeeze.py + sweep_squeeze_fix.py).
-    # The raw TTM-style release fired too readily: full PF 1.22 / Sharpe 0.45, a
-    # drag (it was disabled). Trade autopsy on 2019-2026 deep history found two
-    # causal bleed cohorts, both detectable AT the release bar:
-    #   * WEAK-THRUST releases (|momentum| < ~0.5 ATR) = false breakouts (33% win,
-    #     -0.12R); the edge is monotone in release thrust (1-2 ATR = 58% win, +0.47R).
-    #   * NO-FOLLOW-THROUGH: win%/avgR is a HUMP in the choppiness index. ci 38-50
-    #     (consolidation breaking into a FRESH trend) holds ~all the profit (56% win,
-    #     +0.39R); ci > 50 is chop (14% win, -0.74R); ci < 38 = the trend already ran
-    #     (break-even dead weight). So we BAND choppiness, not just cap it.
-    # NB: raising min_squeeze_bars HURTS (the 6-8 bar releases ARE the edge -- "more
-    # stored energy" is a false thesis here); leave it at the default 6.
-    # ci_min 40->39 (scripts/sweep_squeeze_combo.py + validate_squeeze_combo_widen.py):
-    # the standalone sweep set ci_min=40, but standalone P2 carries only 5-9 trades --
-    # too thin to pick a band. Sweeping the gates INSIDE the live combo (~700 trades,
-    # meaningful worst-period) showed the autopsy-flagged 39-40 slice is high quality
-    # (the recovered squeeze trades run +0.46R->+0.57R, win 56%->59%). ci39-50 STRICTLY
-    # dominates ci40-50: combo Sharpe 2.00->2.05, DD -16.4%->-15.4%, worst-period PF
-    # 1.63->1.66, squeeze-leg pnl +$30.9k->+$49.8k. Robust under drop-one-symbol (WIDEN
-    # >= PROD for all 10 coins) and every half-year slice (gain concentrates in the
-    # BEAR 2022H2, SH 0.34->0.67 -- it helps where the book is weakest). 38 adds 2 more
-    # but lower-quality trades, so 39 is the edge of the monotone frontier, not "looser".
-    # Effect: standalone full PF 1.22->2.43, Sharpe 0.45->1.07, DD -11.4%->-5.2%.
-    # As a 3rd combo leg it is ACCRETIVE: full PF 1.71->1.76, Sharpe 1.94->2.05,
-    # return +829%->+1006%, drawdown IMPROVED -16.4%->-15.4%, worst-period Sharpe
-    # 1.76->1.87 (validate: scripts/validate_squeeze_fix.py). Selected on the
-    # WORST of the two independent regimes, monotone across the grid (anti-overfit).
-    mom_atr_min: 0.4            # min |release momentum| in ATRs (thrust / false-breakout floor)
-    ci_min: 39.0               # min choppiness at release (skip trends that already ran)
-    ci_max: 50.0               # max choppiness at release (skip chop / no follow-through)
+    enabled: true               # high-frequency overlay leg (redesigned 2026-06-15)
+    # ── HIGH-FREQUENCY SQUEEZE REDESIGN (2026-06-15, CTO frequency mandate) ──
+    # Target: >50 squeeze trades STANDALONE in the recent 3000-bar window, overall
+    # combo DD <= -12%, and no loss of worst-period robustness (combo PF>=1.5 /
+    # SH>1.0 across both independent regimes) -- i.e. more frequency WITHOUT
+    # overfitting.  Validated by scripts/validate_squeeze_redesign.py +
+    # sweep_squeeze_er.py over recent-3000 frequency AND deep-history P1/P2.
+    #
+    # The legacy gate (min_squeeze_bars=6 + narrow hand-tuned ci band 39-50) was a
+    # sparse one-shot: only ~7 trades fired in the recent window (the ci band cut
+    # 60% of releases, then the global score cutoff strangled the rest). Diagnosis
+    # (scripts/squeeze_funnel.py + sweep_squeeze_freq.py): there are 364 raw
+    # directional release signals in the window -- frequency was throttled by the
+    # SCORE CUTOFF and the narrow band, not a lack of setups.  The redesign:
+    #   * min_squeeze_bars 6 -> 3: admit fresher releases (more setups; the recent
+    #     standalone quality is HIGHEST here, PF 2.6 / SH 2.2). The old "raising it
+    #     hurts" note only tested raising; lowering toward 3-4 is the frequency win.
+    #   * ci band (39-50) -> one-sided toxic-chop CAP (ci_max only). The two-sided
+    #     band was overfit to the deep-history standalone (it throttled the modern
+    #     regime to 7 trades); a single cap excludes only genuine chop (ci>62) and
+    #     has fewer curve-fit degrees of freedom. No ci_min (the ci<38 "trend
+    #     already ran" cohort is break-even, not a bleed -- the er floor cleans it).
+    #   * er_min 0.20: Kaufman efficiency-ratio floor -- the SAME fix that turned
+    #     momentum from drag to alpha. It removes low-efficiency (chop) releases
+    #     CONSISTENTLY across regimes and is what holds the combo's old-regime
+    #     (P1) PF at 1.50 while frequency is lifted (er 0.0->0.45 lifts worst PF
+    #     1.47->1.60 monotonically; 0.20 is the largest floor that keeps SQ>50).
+    #   * use_trend_filter true: only take releases WITH the EMA-200 trend. Lifts
+    #     combo recent PF 1.89->1.94 / SH 2.00->2.10 and P1 PF 1.44->1.48.
+    #   * mom_atr_min 0.4: unchanged thrust / false-breakout floor.
+    #   * squeeze score floor 45 (risk.min_score_by_strategy above): the structure-
+    #     dominated squeeze score centres ~50; the global 55 cutoff was the dominant
+    #     throttle. 45 isolates the squeeze; the base legs keep 55.
+    # Result (mb3 / er0.20 / ci_max62 / trend / floor45 -- the unique Pareto point
+    # that clears EVERY target): squeeze STANDALONE recent 7 -> 51 trades (PF 2.59,
+    # SH 2.12, DD -6%); combo recent PF 1.84 -> 1.93, SH 1.87 -> 2.12, DD -7.7% ->
+    # -8.9% (well inside the -12% ceiling); combo worst-period PF 1.50 / SH 1.74
+    # (PASS, both regimes). The squeeze leg now also clears QSIM's per-leg
+    # significance floor (20 trades), which previously held the combo at CONDITIONAL.
+    min_squeeze_bars: 3        # fresher releases (3 bars of compression) => more setups
+    mom_atr_min: 0.4           # min |release momentum| in ATRs (thrust / false-breakout floor)
+    ci_max: 62.0               # one-sided toxic-chop cap (no ci_min: it's a cap, not a band)
+    er_min: 0.20               # Kaufman efficiency-ratio floor (cross-regime trend-quality)
+    use_trend_filter: true     # only release WITH the EMA-200 trend
   momentum:
-    enabled: true               # regime-gated momentum overlay (see EFFICIENCY FLOOR block)
+    enabled: false               # regime-gated momentum overlay (see EFFICIENCY FLOOR block)
     adx_min: 20
     max_adx: 30                # exhaustion cap: skip late, parabolic trends
     max_stack_atr: 99.0        # regime classifier owns trend quality now

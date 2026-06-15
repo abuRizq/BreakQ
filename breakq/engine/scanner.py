@@ -126,7 +126,7 @@ class Scanner:
                             )
                             self.ledger.write(row)
                         continue
-                    if sig.score < cfg.risk.min_score:
+                    if sig.score < cfg.risk.score_floor(strat.name):
                         log.info("%s %s %s below min score (%.0f)", sym, strat.name, direction, sig.score)
                         # HOOK 1: Write VETOED signal row
                         if cfg.ledger.include_vetoed:
