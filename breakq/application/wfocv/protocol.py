@@ -28,6 +28,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timezone
 
 from breakq.shared.config import EngineConfig
+from ..robustness.protocol import _baseline_snapshot
 from .cpcv import CombinatorialPurgedCV
 from .harness import WFOCVHarness
 from .purged_cv import PurgedCVBiasAudit
@@ -39,11 +40,6 @@ log = logging.getLogger(__name__)
 # Composite-index weights: the forward temporal test is the headline, the bias
 # audit and the path distribution are equal supporting pillars.
 _WEIGHTS = {"walkforward": 0.40, "purged_cv": 0.30, "cpcv": 0.30}
-
-_BASELINE_KEYS = (
-    "trades", "sharpe", "sortino", "profit_factor", "total_return",
-    "max_drawdown", "calmar", "win_rate", "avg_r", "cagr",
-)
 
 
 @dataclass
@@ -85,14 +81,6 @@ class WFOCVReport:
         d = self.summary()
         d["engines"] = [e.to_dict() for e in self.engines]
         return d
-
-
-def _baseline_snapshot(baseline) -> dict:
-    out = {k: baseline.metrics.get(k) for k in _BASELINE_KEYS if k in baseline.metrics}
-    out["n_symbols"] = baseline.n_symbols
-    out["n_bars"] = baseline.n_bars
-    out["n_trades"] = baseline.n_trades
-    return out
 
 
 class WFOCVProtocol:

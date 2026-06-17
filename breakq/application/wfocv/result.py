@@ -1,15 +1,16 @@
 """Shared verdict vocabulary + the deterministic institutional grading rule.
 
 The per-engine PASS / WARN / FAIL / SKIP vocabulary and the :class:`EngineReport`
-container are **reused verbatim** from QSIM (one source of truth for the
-firewall verdict language).  WFO-CV adds a richer 5-level *final* verdict for the
+container are **reused verbatim** from the robustness kernel
+(:mod:`breakq.application.robustness.result`) — one source of truth for the
+firewall verdict language.  WFO-CV adds a richer 5-level *final* verdict for the
 investment committee, derived deterministically from the three gate verdicts and
 a composite robustness index — leaving zero ambiguity, as the brief requires.
 """
 from __future__ import annotations
 
-# Reuse the QSIM verdict primitives (zero duplication).
-from ..qsim.result import (  # noqa: F401
+# Reuse the shared robustness-kernel verdict primitives (zero duplication).
+from ..robustness.result import (  # noqa: F401
     FAIL,
     PASS,
     SKIP,

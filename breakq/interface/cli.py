@@ -532,6 +532,90 @@ def cmd_wfocv(cfg: EngineConfig, args) -> int:
     return 0 if report.deployable else 1
 
 
+_ROBUSTNESS_PROTOCOLS = ("qsim", "mofp", "wfocv")
+
+
+def cmd_robustness(cfg: EngineConfig, args) -> int:
+    """Run the unified Robustness Framework over the configured strategy.
+
+    Folds QSIM (structural immunity), MOFP (holistic health) and WFO-CV (temporal
+    isolation) into one deterministic verdict.  Exit code is 0 for CERTIFIED /
+    ROBUST / CONDITIONAL and 1 for FRAGILE / NON_VIABLE / INCONCLUSIVE so it can
+    gate a promotion / CI pipeline.
+    """
+    from breakq.shared.timeframes import bars_per_year
+    from breakq.application.robustness import RobustnessFramework, render_console, write_workspace
+
+    if not cfg.robustness.enabled:
+        console.print("[yellow]robustness.enabled is false in config; enabling for this run.[/yellow]")
+        cfg.robustness.enabled = True
+
+    # Resolve the protocol selection (--protocols overrides config); force-enable
+    # the chosen protocols for this run so the facade actually drives them.
+    sel = getattr(args, "protocols", None)
+    if sel and sel.strip().lower() != "all":
+        chosen = {s.strip() for s in sel.split(",") if s.strip()}
+        unknown = chosen - set(_ROBUSTNESS_PROTOCOLS)
+        if unknown:
+            raise SystemExit(
+                f"unknown protocol(s) {sorted(unknown)}; "
+                f"choose from {', '.join(_ROBUSTNESS_PROTOCOLS)}"
+            )
+    else:
+        chosen = set(cfg.robustness.protocols) & set(_ROBUSTNESS_PROTOCOLS)
+    cfg.robustness.protocols = tuple(p for p in _ROBUSTNESS_PROTOCOLS if p in chosen)
+    for p in chosen:
+        setattr(getattr(cfg, p), "enabled", True)
+
+    # WFO-CV needs enough real history to honor its 24/6/6-month calendar windows;
+    # bump the fetch when it's selected (same logic as `breakq wfocv`).
+    if "wfocv" in chosen and getattr(args, "bars", None) is None \
+            and not (cfg.backtest.start_date or cfg.backtest.end_date):
+        w = cfg.wfocv.walkforward
+        cal = "equities" if cfg.scan.provider == "yahoo" else "crypto"
+        bpm = bars_per_year(cfg.scan.timeframe, cal) / 12.0
+        needed_months = w.train_months + w.test_months + 2.0 * w.step_months
+        required = int(needed_months * bpm * 1.1)
+        if required > cfg.backtest.bars:
+            log.info("robustness: bumping fetch from %d to %d bars to honor WFO-CV windows",
+                     cfg.backtest.bars, required)
+            cfg.backtest.bars = min(required, 12000)
+
+    # --quick: shrink the QSIM + WFO-CV budgets for a fast first pass.
+    if getattr(args, "quick", False):
+        cfg.qsim.perturbation.samples = min(cfg.qsim.perturbation.samples, 8)
+        cfg.qsim.perturbation.grid_points = 2
+        cfg.qsim.walkforward.n_splits = min(cfg.qsim.walkforward.n_splits, 4)
+        cfg.qsim.significance.bootstrap = min(cfg.qsim.significance.bootstrap, 500)
+        cfg.wfocv.purged_cv.n_folds = min(cfg.wfocv.purged_cv.n_folds, 4)
+        cfg.wfocv.cpcv.n_groups = min(cfg.wfocv.cpcv.n_groups, 8)
+        cfg.wfocv.cpcv.target_paths = min(cfg.wfocv.cpcv.target_paths, 300)
+        log.info("robustness: --quick reduced the validation budget")
+
+    data, provider = _fetch_universe(cfg, args)
+    if not data:
+        console.print("[red]no data available for any symbol[/red]")
+        return 1
+
+    framework = RobustnessFramework(cfg, data, timeframe=cfg.scan.timeframe,
+                                    calendar=provider.calendar)
+    console.print(
+        f"[dim]Running the Robustness Framework ({', '.join(cfg.robustness.protocols)}) "
+        f"over {len(data)} assets; this runs many backtests and may take several "
+        f"minutes...[/dim]"
+    )
+    report = framework.run(progress=lambda stage: console.print(f"  [dim]- {stage}[/dim]"))
+
+    render_console(report, console)
+    out = write_workspace(report, cfg.paths.runs_dir)
+    arts = out["artifacts"]
+    console.print(f"\n[bold]robustness workspace[/bold] -> {out['root']}")
+    console.print(f"  [cyan]machine[/cyan] {arts['machine']['robustness']}")
+    console.print(f"  [cyan]agent[/cyan]   {arts['agent']['summary']}")
+    console.print(f"  [cyan]human[/cyan]   {arts['human']['report']}")
+    return 0 if report.deployable else 1
+
+
 def cmd_news(cfg: EngineConfig, args) -> int:
     """Inspect the fundamental/news state of the configured universe."""
     fcfg = cfg.fundamentals
@@ -656,6 +740,20 @@ def main(argv: list[str] | None = None) -> int:
     p_wfocv.add_argument("--end", metavar="YYYY-MM-DD",
                          help="evaluation end date (inclusive, UTC)")
 
+    p_robust = sub.add_parser(
+        "robustness", help="run the unified Robustness Framework (QSIM + MOFP + WFO-CV)")
+    _add_common(p_robust)
+    p_robust.add_argument("--bars", type=int, help="history length in bars (default: auto from WFO-CV windows)")
+    p_robust.add_argument("--no-cache", action="store_true", help="bypass the data cache")
+    p_robust.add_argument("--quick", action="store_true",
+                          help="reduced validation budget for a fast pass")
+    p_robust.add_argument("--protocols",
+                          help="comma list of protocols to run (qsim,mofp,wfocv); default all")
+    p_robust.add_argument("--start", metavar="YYYY-MM-DD",
+                          help="evaluation start date (inclusive, UTC)")
+    p_robust.add_argument("--end", metavar="YYYY-MM-DD",
+                          help="evaluation end date (inclusive, UTC)")
+
     p_news = sub.add_parser("news", help="inspect fundamental/news state per symbol")
     _add_common(p_news)
 
@@ -668,7 +766,7 @@ def main(argv: list[str] | None = None) -> int:
 
     handlers = {"scan": cmd_scan, "run": cmd_run, "paper": cmd_paper,
                 "backtest": cmd_backtest, "qsim": cmd_qsim, "fitness": cmd_fitness,
-                "wfocv": cmd_wfocv, "news": cmd_news}
+                "wfocv": cmd_wfocv, "robustness": cmd_robustness, "news": cmd_news}
     return handlers[args.cmd](cfg, args)
 
 

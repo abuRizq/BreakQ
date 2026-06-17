@@ -2,8 +2,9 @@
 verdict.
 
 The matrix runs a single baseline backtest, hands the shared
-:class:`~breakq.qsim.harness.QSIMHarness` (and that baseline) to each engine, and
-folds their verdicts into one overall result with a strict "worst wins" rule:
+:class:`~breakq.application.qsim.harness.QSIMHarness` (and that baseline) to each
+engine, and folds their verdicts into one overall result with a strict "worst
+wins" rule:
 
     IMMUNE       every enabled engine PASSed.
     CONDITIONAL  no engine FAILed, but at least one WARNed.
@@ -20,6 +21,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timezone
 
 from breakq.shared.config import EngineConfig
+from ..robustness.protocol import _BASELINE_KEYS, _baseline_snapshot  # noqa: F401
 from .harness import QSIMHarness
 from .loo import LeaveOneOutIsolator
 from .perturbation import ParameterPerturbationEngine
@@ -83,20 +85,6 @@ class QSIMReport:
         d = self.summary()
         d["engines"] = [e.to_dict() for e in self.engines]
         return d
-
-
-_BASELINE_KEYS = (
-    "trades", "sharpe", "sortino", "profit_factor", "total_return",
-    "max_drawdown", "calmar", "win_rate", "avg_r", "cagr",
-)
-
-
-def _baseline_snapshot(baseline) -> dict:
-    out = {k: baseline.metrics.get(k) for k in _BASELINE_KEYS if k in baseline.metrics}
-    out["n_symbols"] = baseline.n_symbols
-    out["n_bars"] = baseline.n_bars
-    out["n_trades"] = baseline.n_trades
-    return out
 
 
 class QSIMMatrix:

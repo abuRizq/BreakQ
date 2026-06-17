@@ -414,6 +414,34 @@ class WFOCVConfig:
     cpcv: WFOCVCPCVConfig = field(default_factory=WFOCVCPCVConfig)
 
 
+# ── Robustness Framework: the unified validation layer ──────────────────────
+# A facade over the three isolated protocols.  It runs QSIM (structural
+# immunity), MOFP (holistic health) and WFO-CV (temporal isolation) over one
+# universe and folds their heterogeneous verdicts into a single deterministic
+# 6-level verdict (CERTIFIED / ROBUST / CONDITIONAL / FRAGILE / NON_VIABLE /
+# INCONCLUSIVE) with a strict "worst-gate is a hard ceiling" rule plus a
+# weighted composite robustness index.  See breakq/application/robustness/.
+@dataclass
+class RobustnessWeightsConfig:
+    """Weights of each protocol in the composite robustness index (need not sum
+    to 1; renormalized over the protocols actually evaluated)."""
+    qsim: float = 0.34       # structural immunity (anti-overfitting)
+    mofp: float = 0.33       # holistic health (anti-Goodhart)
+    wfocv: float = 0.33      # temporal isolation (anti-path-dependence)
+
+
+@dataclass
+class RobustnessConfig:
+    enabled: bool = True
+    # Composite robustness index (0-100) required for CERTIFIED when every gate
+    # PASSes; below it an all-PASS strategy is graded ROBUST.
+    certified_floor: float = 80.0
+    # Which protocols the unified run drives by default (each still honors its own
+    # `enabled` flag).  A YAML list overrides this tuple.
+    protocols: tuple = ("qsim", "mofp", "wfocv")
+    weights: RobustnessWeightsConfig = field(default_factory=RobustnessWeightsConfig)
+
+
 @dataclass
 class EngineConfig:
     risk: RiskConfig = field(default_factory=RiskConfig)
@@ -427,6 +455,7 @@ class EngineConfig:
     qsim: QSIMConfig = field(default_factory=QSIMConfig)
     mofp: MOFPConfig = field(default_factory=MOFPConfig)
     wfocv: WFOCVConfig = field(default_factory=WFOCVConfig)
+    robustness: RobustnessConfig = field(default_factory=RobustnessConfig)
     strategies: dict = field(default_factory=lambda: {k: dict(v) for k, v in DEFAULT_STRATEGIES.items()})
     score_weights: dict = field(default_factory=lambda: dict(DEFAULT_SCORE_WEIGHTS))
 

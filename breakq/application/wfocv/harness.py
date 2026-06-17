@@ -17,20 +17,18 @@ strategy is fixed-parameter, so the in-sample window measures the IS economics o
 the deployed config rather than re-fitting it.  This is the conservative,
 leak-free choice and matches the project's existing philosophy.
 
-The decoupled :class:`~breakq.qsim.harness.EvalResult` view and ``build_strategies``
-are reused verbatim (zero duplication); the engines depend only on that view.
+The decoupled :class:`~breakq.application.robustness.harness.EvalResult` view, the
+``build_strategies`` helper and the shared :class:`BaseHarness` plumbing are reused
+from the robustness kernel (zero duplication); the engines depend only on that view.
 """
 from __future__ import annotations
 
-import copy
 import logging
 
-import pandas as pd
+import pandas as pd  # noqa: F401 — used in the evaluate(...) timestamp annotations
 
-from ..backtest import Backtester
 from breakq.shared.config import EngineConfig
-from breakq.domain.telemetry import NullLedgerWriter
-from ..qsim.harness import EvalResult, build_strategies
+from ..robustness.harness import BaseHarness, EvalResult, build_strategies
 from breakq.shared.timeframes import bars_per_year
 
 log = logging.getLogger(__name__)
@@ -38,17 +36,12 @@ log = logging.getLogger(__name__)
 __all__ = ["WFOCVHarness", "EvalResult", "build_strategies"]
 
 
-class WFOCVHarness:
+class WFOCVHarness(BaseHarness):
     """Owns the real OHLCV universe and evaluates the pipeline on a time slice."""
 
     def __init__(self, base_cfg: EngineConfig, data: dict,
                  timeframe: str | None = None, calendar: str = "crypto"):
-        if not data:
-            raise ValueError("WFOCVHarness requires at least one symbol of data")
-        self.base_cfg = base_cfg
-        self.data = data
-        self.timeframe = timeframe or base_cfg.scan.timeframe
-        self.calendar = calendar
+        super().__init__(base_cfg, data, timeframe=timeframe, calendar=calendar)
         self.bars_per_year = bars_per_year(self.timeframe, self._cal_regime())
         starts = [df.index[0] for df in data.values()]
         ends = [df.index[-1] for df in data.values()]
@@ -58,9 +51,6 @@ class WFOCVHarness:
     # ── introspection ────────────────────────────────────────────────
     def _cal_regime(self) -> str:
         return "equities" if str(self.calendar).lower() in ("equities", "nyse") else "crypto"
-
-    def symbols(self) -> list:
-        return list(self.data)
 
     def n_bars(self) -> int:
         return max(len(df) for df in self.data.values())
@@ -109,18 +99,7 @@ class WFOCVHarness:
         if not sub:
             return EvalResult(label=label, metrics={}, trades=[], n_symbols=0, n_bars=0)
 
-        bt = Backtester(strategies, cfg, calendar=self.calendar, ledger=NullLedgerWriter())
-        res = bt.run(copy.deepcopy(sub), self.timeframe)
-        equity = res.equity if isinstance(res.equity, pd.Series) else None
-        return EvalResult(
-            label=label,
-            metrics=dict(res.metrics),
-            trades=list(res.trades),
-            n_symbols=len(sub),
-            n_bars=int(min(len(d) for d in sub.values())),
-            equity=equity,
-            extras={"start": str(start) if start is not None else None,
-                    "end": str(end) if end is not None else None,
-                    "signals_total": res.signals_total,
-                    "signals_dropped": res.signals_dropped},
-        )
+        return self._run(strategies, cfg, sub, label, extras={
+            "start": str(start) if start is not None else None,
+            "end": str(end) if end is not None else None,
+        })
