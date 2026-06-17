@@ -5,8 +5,8 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from breakq.config import RiskConfig
-from breakq.risk import PortfolioGovernor
+from breakq.shared.config import RiskConfig
+from breakq.domain.risk import PortfolioGovernor
 
 
 def make_frames(rets: dict, n: int = 300):

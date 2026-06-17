@@ -22,7 +22,7 @@ yahoo = ["yfinance>=0.2.40"]
 dev = ["pytest>=7.4"]
 
 [project.scripts]
-breakq = "breakq.cli:main"
+breakq = "breakq.interface.cli:main"
 
 [tool.setuptools.packages.find]
 include = ["breakq*"]

@@ -38,8 +38,8 @@ if sys.stdout and hasattr(sys.stdout, "reconfigure"):
     except Exception:
         pass
 
-from breakq.artifacts import RunWorkspace, build_agent_summary, build_dashboard_html
-from breakq.backtest.analyzer import BacktestAnalyzer
+from breakq.application.artifacts import RunWorkspace, build_agent_summary, build_dashboard_html
+from breakq.application.backtest.analyzer import BacktestAnalyzer
 
 
 def legacy_runs(output_dir: Path) -> list[str]:

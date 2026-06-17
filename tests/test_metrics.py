@@ -2,7 +2,7 @@ import math
 
 import pandas as pd
 
-from breakq.backtest import compute_metrics, max_drawdown
+from breakq.application.backtest import compute_metrics, max_drawdown
 
 
 def test_max_drawdown_known_curve():

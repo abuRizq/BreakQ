@@ -1,7 +1,7 @@
 import pytest
 
-from breakq.config import RiskConfig
-from breakq.risk import make_levels, position_size
+from breakq.shared.config import RiskConfig
+from breakq.domain.risk import make_levels, position_size
 
 
 def test_levels_long_and_short():

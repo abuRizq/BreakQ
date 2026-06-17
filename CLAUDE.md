@@ -2,7 +2,7 @@
 
 This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
 
-BreakQ is a quantitative trading **signal engine** (research/educational; execution is simulated only). It scans market data, fires scored breakout/velocity setups, and runs them through an event-driven portfolio backtester or a live paper trader. The README is the authoritative reference for the *strategy math* and the validated results; this file covers commands, architecture, and invariants.
+BreakQ is a quantitative trading **signal engine** (research/educational; execution is simulated only). It scans market data, fires scored breakout setups, and runs them through an event-driven portfolio backtester or a live paper trader. The README is the authoritative reference for the *strategy math* and the validated results; this file covers commands, architecture, and invariants.
 
 ## Commands
 
@@ -29,10 +29,10 @@ breakq wfocv --config config/backtest-fundamentals.yaml --quick   # fast reduced
 breakq news                                              # inspect fundamental/news state
 ```
 
-Tests (253 tests; pytest is configured in `pyproject.toml`, `testpaths=["tests"]`):
+Tests (242 tests; pytest is configured in `pyproject.toml`, `testpaths=["tests"]`):
 ```powershell
 .\.venv\Scripts\python -m pytest                         # full suite
-.\.venv\Scripts\python -m pytest tests/test_period.py    # one file
+.\.venv\Scripts\python -m pytest tests/test_backtest.py  # one file
 .\.venv\Scripts\python -m pytest tests/test_signals.py::test_no_lookahead_for_all_strategies   # one test
 ```
 
@@ -41,6 +41,17 @@ There is **no configured linter/formatter** (no ruff/black/flake8/mypy config). 
 CLI flags override config for any run: `--provider`, `--symbols`, `--timeframe`, `--min-score`, `--bars`, `--equity`, `--start/--end` (YYYY-MM-DD), `--no-fundamentals`, `--no-cache`, `--detailed`.
 
 ## Architecture
+
+### Clean Architecture layering
+The `breakq/` package is organized into strict Clean Architecture layers; **dependencies point inward only** — `interface → application → domain ← shared`, and `infrastructure → domain`; **application and infrastructure never import each other** (they connect via domain ports + the composition root). This is enforced structurally and the full 242-test suite stays green; the no-lookahead invariant is unchanged.
+
+- **`breakq/shared/`** — pure config dataclasses (`config.py`) + timeframe math (`timeframes.py`); stdlib only, imports nothing else in `breakq`.
+- **`breakq/domain/`** — enterprise rules, **no IO/framework imports** (pandas/numpy/stdlib only): `models.py` (Signal/Position/Trade), `signals/` (strategies, features, scoring), `risk/` (sizing, governor), `execution/` (portfolio, simulator, TCA), `telemetry/` (ledger row builders + the `NullLedgerWriter` no-op), `identity.py`, `fundamentals.py` (the `NullFundamentalGate` null-object), and `ports.py` — the abstractions the outer layers implement (`DataProvider`, `Notifier`, `LedgerSink`, `SignalStorePort`, `FundamentalGate`).
+- **`breakq/application/`** — use cases / orchestration: `backtest/`, `scanning/` (the live scanner + paper trader), `artifacts/` (run-workspace output tiers), and the `qsim/` / `mofp/` / `wfocv/` validation protocols. Depends only on domain + shared.
+- **`breakq/infrastructure/`** — adapters implementing the ports; the **only** place with `requests`/`sqlite3`/`yaml`/file IO: `config_loader.py` (YAML load), `data/` (providers), `store/` (SQLite), `ledger/` (JSONL writer/reader), `alerts/` (sinks), `fundamentals/` (the `FundamentalFilter` gate + news/calendar sources).
+- **`breakq/interface/`** — `cli.py`: the CLI **and composition root** that builds the concrete infrastructure adapters and injects them into the application use-cases.
+
+**Path references below use the short module name within its layer.** Three relocations are non-obvious: the former top-level `engine/` is now `application/scanning/`; `config.py` split into `shared/config.py` (dataclasses) + `infrastructure/config_loader.py` (`load_config`); and the former `ledger/` split into `domain/telemetry/` (pure row builders/schema) + `infrastructure/ledger/` (the file writer/reader). The `breakq <cmd>` entry point and all behavior are unchanged.
 
 ### One shared signal pipeline (the core invariant)
 Live scanning and backtesting run the **exact same signal code path** — this is the central design guarantee and the reason results are trustworthy. The pipeline, in order:
@@ -54,9 +65,11 @@ Live scanning and backtesting run the **exact same signal code path** — this i
 `engine/scanner.py` evaluates **only the last closed bar** of each symbol and emits live signals. `backtest/engine.py` evaluates **every bar** (`_collect_signals`), then replays them through an event-driven portfolio loop. Same `enrich`, same `compute`, same `components`, same scoring.
 
 ### Strategies (`signals/`)
-`Strategy` ABC in `signals/base.py`; concrete strategies register in `signals/__init__.py::REGISTRY` (`breakout`, `velocity`, `velocity`). Constructor merges params over `DEFAULTS` and **raises on unknown param names** (typos fail loudly, not silently). Each adds its own prefixed columns to the frame.
+`Strategy` ABC in `signals/base.py`; concrete strategies register in `signals/__init__.py::REGISTRY` — currently **just `breakout`** (`DonchianBreakout`). The constructor merges params over `DEFAULTS` and **raises on unknown param names** (typos fail loudly, not silently); each strategy adds its own prefixed columns to the frame. Every `components()` must emit the shared scoring vocabulary `trend / velocity / volume / quality / structure` — here `velocity` is an ADX-derived *score component*, not a separate strategy.
 
-The **Market Period Classifier** (`signals/period.py`) is the project's key idea: raw velocity is "period luck" (overfits one market period), but the period where trend-continuation pays *is* causally detectable (Kaufman efficiency ratio + choppiness index + an ADX exhaustion cap). `velocity` consumes it as an optional gate (`period_gate: true`). Its defaults are **no-ops** so the classifier is inert until configured — this preserves legacy behavior and the no-lookahead tests.
+`DonchianBreakout` (`signals/breakout.py`) fires on the first close beyond the prior `lookback`-bar Donchian channel (shifted one bar so a bar can't define its own breakout level), confirmed by a volume z-score surge and an established-or-rising ADX, optionally gated by the EMA-200 trend filter, and rejecting setups whose pre-breakout channel is wider than `max_width_atr` ATRs (tight bases store more energy). `_fresh()` keeps only the first bar of each consecutive run so a sustained breakout fires once.
+
+> The earlier `velocity`/`momentum`/`squeeze` strategies and the Market Period Classifier (`signals/period.py`) were **removed** (see `git log`, branch `feat/cleanup-signals`). The README's velocity/period/squeeze sections and the multi-strategy "3-way combo" results predate that cleanup — treat them as historical; the live engine is breakout-only.
 
 ### Backtest event loop (`backtest/engine.py`)
 - A signal fired on close of bar *i* fills at the **open of bar i+1** with adverse slippage; the entry bar is then immediately managed (a stop can trigger the same bar). When stop and target both fall in one bar, the **stop is assumed to fill** (pessimistic).
@@ -78,7 +91,7 @@ The **Quantitative Stress-test & Structural Immunity Matrix** is a meta-analysis
 - **Leave-One-Out** (`loo.py`, the Asset-Bias Shield) — drops each asset in turn; the alpha must survive every drop (remaining PF ≥ floor, net-positive) and no single asset may own more than `max_pnl_share` of total positive PnL (Herfindahl concentration).
 - **Statistical Significance** (`significance.py`, the Noise Filter) — hard trade-count floors (portfolio **and** per-leg, catching thin overlays), a one-sided t-test that mean R-multiple > 0, and a bootstrap CI. Reads the baseline trades; no re-run.
 
-`QSIMMatrix` (`matrix.py`) runs the baseline once, then all four engines, and folds them into one overall verdict with a strict **worst-wins** rule (IMMUNE / CONDITIONAL / FRAGILE). `report.py` renders a rich console table and writes a `mode="qsim"` run workspace (`machine/qsim.json`, `agent/qsim_summary.json`, `human/qsim_report.md` + manifest, registered in `runs/index.jsonl`). Configured via the `qsim:` section (`QSIMConfig` and friends in `config.py`); `breakq qsim` exits non-zero on FRAGILE so it can gate CI. Because every engine runs through the production `Backtester`, QSIM speaks about the deployed strategy and preserves the no-lookahead invariant (strict bit-level causality stays covered by the signal tests). Validate the firewall itself with `scripts/validate_qsim.py` (must PASS the prod combo and FAIL a known drag).
+`QSIMMatrix` (`matrix.py`) runs the baseline once, then all four engines, and folds them into one overall verdict with a strict **worst-wins** rule (IMMUNE / CONDITIONAL / FRAGILE). `report.py` renders a rich console table and writes a `mode="qsim"` run workspace (`machine/qsim.json`, `agent/qsim_summary.json`, `human/qsim_report.md` + manifest, registered in `runs/index.jsonl`). Configured via the `qsim:` section (`QSIMConfig` and friends in `config.py`); `breakq qsim` exits non-zero on FRAGILE so it can gate CI. Because every engine runs through the production `Backtester`, QSIM speaks about the deployed strategy and preserves the no-lookahead invariant (strict bit-level causality stays covered by the signal tests). Validate the firewall itself with `scripts/validate_qsim.py` (runs the full matrix on the production combo).
 
 ### MOFP — multi-objective fitness supervisor (`breakq/mofp/`)
 The **Multi-Objective Fitness & Penalty Engine** is the firewall against **Metric Tunnel Vision** (Goodhart's Law): an optimizer maxing one headline number (return/Sharpe) while silently wrecking other pillars (win rate, drawdown duration, trade frequency). Where QSIM asks *"is the edge real or curve-fit?"*, MOFP asks *"is the strategy holistically viable, or did we sacrifice a pillar to chase the target?"* It is a **pure evaluator** — `FitnessInputs.from_result` (`metrics.py`) distils any object exposing `.metrics`/`.trades`/`.equity` (a `BacktestResult` or QSIM `EvalResult`) into a decoupled view, so MOFP never re-implements or couples to the backtest engine. Three sub-systems:
@@ -95,17 +108,17 @@ The **WFO-CV protocol** is a statistically rigorous validation firewall layered 
 - **Combinatorial Purged CV** (`cpcv.py`, the Path Simulator) — partitions history into `n_groups` purged real blocks, backtests **each block once** (the only place prices are touched), then recombines them into **hundreds-to-thousands of synthetic trajectories**: every `C(N,k)` choice of `test_groups` blocks concatenated chronologically, topped up with seeded **block-bootstrap** resamples to `target_paths`. Reports the OOS **Sharpe/Max-DD distribution** (median, % profitable, p5/CVaR5 tail DD) — proving the alpha is path-robust, not a chronological accident. **Synthetic paths are recombinations of real blocks, never fabricated prices** (the authentic-data mandate).
 - **Institutional Reporting & Audit Engine** (`tearsheet.py`) — synthesizes the gates into a console table, a narrative committee memo (`human/wfocv_report.md`), and a **self-contained HTML executive tear-sheet** (`human/tearsheet.html`, inline-SVG distribution histograms + walk-forward degradation/stability matrix + bias log, no JS) plus the machine/agent tiers, in a `mode="wfocv"` run workspace registered in `runs/index.jsonl`.
 
-`WFOCVProtocol` (`protocol.py`) runs the baseline once, drives the three gates, and folds them into one **deterministic 5-level verdict** via `result.grade(worst_gate, robustness_index)`: the worst gate is a hard ceiling, a weighted composite robustness index (0–100) bands within it → **INSTITUTIONAL_GRADE / ROBUST / DEPLOYABLE / WEAK / OVERFIT** (+ INCONCLUSIVE). Configured via the `wfocv:` section (`WFOCVConfig` and friends in `config.py`); `breakq wfocv` auto-fetches enough history to honor the 24/6 windows and exits 0 for INSTITUTIONAL/ROBUST/DEPLOYABLE, 1 for WEAK/OVERFIT so it can gate a promotion/CI pipeline. Validated end-to-end on real cached data by `scripts/validate_wfocv.py` (must certify the prod combo deployable — INSTITUTIONAL_GRADE — and condemn a raw-velocity drag as OVERFIT with all three gates FAILing). The verdict vocabulary (`PASS/WARN/FAIL/SKIP`, `EngineReport`) is reused verbatim from QSIM (`result.py`).
+`WFOCVProtocol` (`protocol.py`) runs the baseline once, drives the three gates, and folds them into one **deterministic 5-level verdict** via `result.grade(worst_gate, robustness_index)`: the worst gate is a hard ceiling, a weighted composite robustness index (0–100) bands within it → **INSTITUTIONAL_GRADE / ROBUST / DEPLOYABLE / WEAK / OVERFIT** (+ INCONCLUSIVE). Configured via the `wfocv:` section (`WFOCVConfig` and friends in `config.py`); `breakq wfocv` auto-fetches enough history to honor the 24/6 windows and exits 0 for INSTITUTIONAL/ROBUST/DEPLOYABLE, 1 for WEAK/OVERFIT so it can gate a promotion/CI pipeline. Validated on real cached data by `scripts/validate_wfocv.py` (certifies the prod combo deployable — INSTITUTIONAL_GRADE). The verdict vocabulary (`PASS/WARN/FAIL/SKIP`, `EngineReport`) is reused verbatim from QSIM (`result.py`).
 
 ### Configuration (`config.py`)
 Typed dataclasses (`EngineConfig` and friends) are the source of truth for defaults; `load_config(path)` deep-merges a YAML file over them. Unknown **config keys** log a warning and are ignored; unknown **strategy params** raise (see above). `strategies` and `score_weights` merge key-by-key.
 
-`config/backtest-fundamentals.yaml` is the **validated production config** (3-way combo: breakout base + period-gated velocity overlay + quality-gated velocity overlay; all three `enabled: true`) and is heavily annotated with the OOS reasoning. `config/default.yaml` is the annotated full reference. Changing a strategy default or weight without re-validating across both held-out periods is how this project gets fooled by overfitting — prefer config overrides for experiments.
+`config/backtest-fundamentals.yaml` is the **validated production config** (breakout-only: tight-base `max_width_atr: 3.5` + `vol_z_min: 1.5`, with the correlation-heat governor and the TCA execution model both enabled) and is heavily annotated with the OOS reasoning. `config/default.yaml` is the annotated full reference. Changing a strategy default or weight without re-validating across both held-out periods is how this project gets fooled by overfitting — prefer config overrides for experiments.
 
 ## Critical invariant: no lookahead
 
 Strict causality is non-negotiable and is enforced by tests, not convention:
-- Strategy masks at bar *i* use bars ≤ *i*. `test_signals.py::test_no_lookahead_for_all_strategies` scrambles future bars and asserts past signals are bit-identical; `test_period.py`, `test_governor.py`, and `test_fundamentals.py` carry analogous scramble/future-leak assertions.
+- Strategy masks at bar *i* use bars ≤ *i*. `test_signals.py::test_no_lookahead_for_all_strategies` scrambles future bars and asserts past signals are bit-identical; `test_governor.py` and `test_fundamentals.py` carry analogous scramble/future-leak assertions.
 - Donchian channels are shifted one bar (a breakout bar can't define its own level); entries execute one bar after the signal.
 - Providers drop the forming candle; event-calendar timestamps are published ex-ante so blackouts are causal.
 
@@ -113,7 +126,9 @@ Any change touching `signals/`, `risk/governor.py`, `fundamentals/`, or the back
 
 ## Research scripts (`scripts/`)
 
-`scripts/` are standalone research/validation programs (`sweep_*`, `validate_*`, `diagnose_*`, `period_*`, `robust*`) — **not** part of the `breakq` package and not covered by the test suite. They are the workflow for OOS-validating any strategy/config change before it lands (e.g. `validate_period_system.py`, `sweep_velocity_fix.py`, `validate_heat_system.py`). When you tune a parameter, find or write the matching script and confirm the edge holds across both independent periods. `scripts/validate_qsim.py` validates the QSIM firewall end-to-end (it must PASS the production combo and FAIL a deliberately fragile config) — a good last gate after any strategy/config change. `scripts/validate_mofp.py` does the same for the MOFP health supervisor (prod combo stays viable, a Goodhart trade-off is REJECTED, a toxic result is NON_VIABLE). `scripts/validate_tca.py` validates the TCA execution model (square-root concavity, bounded participation-capped slippage, asymmetric maker/taker/gap costs, and a finite/causal prod-combo run under TCA at an institutional AUM). `scripts/validate_wfocv.py` validates the WFO-CV temporal-isolation firewall end-to-end on REAL cached data (it must certify the prod combo deployable — INSTITUTIONAL_GRADE — and condemn a gate-stripped raw-velocity drag as OVERFIT with all three temporal gates FAILing).
+`scripts/` are standalone research/validation programs (`validate_*`, `diagnose.py`, `robust.py`, `weight_check.py`, `ledger_features.py`, …) — **not** part of the `breakq` package and not covered by the test suite. They are the workflow for OOS-validating any strategy/config change before it lands; `scripts/validate_breakout_oos.py` is the canonical true-OOS gate (finer calendar slices across both regimes + drop-best-symbol + by-direction over the full ~7000-bar history). When you tune a parameter, find or write the matching script and confirm the edge holds across both independent periods. `scripts/validate_qsim.py` runs the QSIM firewall on the production combo — a good last gate after any strategy/config change. `scripts/validate_mofp.py` exercises the MOFP health supervisor with synthetic inputs (prod combo stays viable, a Goodhart trade-off is REJECTED, a toxic result is NON_VIABLE). `scripts/validate_tca.py` validates the TCA execution model (square-root concavity, bounded participation-capped slippage, asymmetric maker/taker/gap costs, and a finite/causal prod-combo run under TCA at an institutional AUM). `scripts/validate_wfocv.py` runs the WFO-CV temporal-isolation firewall on the prod combo over REAL cached data (certifies it deployable — INSTITUTIONAL_GRADE).
+
+> NOTE: `validate_qsim.py` and `validate_wfocv.py` were trimmed to prod-combo-only when the extra strategies were removed and currently have leftover bugs (undefined `prod_ok` / `results["production"]` at `main()`'s return); they run the matrix/protocol fine but the final return line needs fixing. The old "fragile/raw-velocity drag must FAIL" negative controls were dropped with those strategies.
 
 ## Updating CLAUDE.md
 

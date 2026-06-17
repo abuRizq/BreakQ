@@ -20,10 +20,10 @@ import logging
 
 from rich.console import Console
 
-from breakq.config import load_config
-from breakq.data import BinanceProvider, CachedProvider
-from breakq.wfocv import WFOCVHarness, WFOCVProtocol, render_console
-from breakq.wfocv.result import FAIL, WARN
+from breakq.infrastructure.config_loader import load_config
+from breakq.infrastructure.data import BinanceProvider, CachedProvider
+from breakq.application.wfocv import WFOCVHarness, WFOCVProtocol, render_console
+from breakq.application.wfocv.result import FAIL, WARN
 
 logging.basicConfig(level=logging.WARNING)
 console = Console()

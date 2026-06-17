@@ -1,8 +1,8 @@
 import pandas as pd
 import pytest
 
-from breakq.config import ExecutionConfig, RiskConfig
-from breakq.execution import BarView, ExecutionSimulator, Portfolio
+from breakq.shared.config import ExecutionConfig, RiskConfig
+from breakq.domain.execution import BarView, ExecutionSimulator, Portfolio
 
 T0 = pd.Timestamp("2024-01-01", tz="UTC")
 T1 = pd.Timestamp("2024-01-01 01:00", tz="UTC")

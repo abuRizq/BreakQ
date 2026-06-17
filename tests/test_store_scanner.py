@@ -1,11 +1,11 @@
 import pandas as pd
 
-from breakq.config import EngineConfig
-from breakq.data import SyntheticProvider
-from breakq.engine import Scanner
-from breakq.models import Position, Signal
-from breakq.signals import DonchianBreakout
-from breakq.store import SignalStore
+from breakq.shared.config import EngineConfig
+from breakq.infrastructure.data import SyntheticProvider
+from breakq.application.scanning import Scanner
+from breakq.domain.models import Position, Signal
+from breakq.domain.signals import DonchianBreakout
+from breakq.infrastructure.store import SignalStore
 
 
 def _sig(ts="2024-06-01T00:00:00+00:00", score=70.0) -> Signal:

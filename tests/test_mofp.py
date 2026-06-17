@@ -16,9 +16,10 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from breakq.config import EngineConfig, load_config
-from breakq.models import Trade
-from breakq.mofp import (
+from breakq.shared.config import EngineConfig
+from breakq.infrastructure.config_loader import load_config
+from breakq.domain.models import Trade
+from breakq.application.mofp import (
     FitnessInputs,
     MOFPEngine,
     composite_score,
@@ -30,7 +31,7 @@ from breakq.mofp import (
     score_categories,
     write_workspace,
 )
-from breakq.mofp.engine import ACCEPTABLE, HEALTHY, NON_VIABLE, REJECTED, WEAK
+from breakq.application.mofp.engine import ACCEPTABLE, HEALTHY, NON_VIABLE, REJECTED, WEAK
 
 
 # ───────────────────────────── helpers ─────────────────────────────
@@ -324,10 +325,10 @@ def test_production_config_loads_mofp_section():
 
 def test_end_to_end_on_real_pipeline():
     """Drive the real Backtester on synthetic data, then evaluate fitness."""
-    from breakq.backtest import Backtester
-    from breakq.data import SyntheticProvider
-    from breakq.ledger.writer import NullLedgerWriter
-    from breakq.cli import build_strategies
+    from breakq.application.backtest import Backtester
+    from breakq.infrastructure.data import SyntheticProvider
+    from breakq.infrastructure.ledger.writer import NullLedgerWriter
+    from breakq.interface.cli import build_strategies
 
     c = load_config("config/backtest-fundamentals.yaml")
     c.scan.provider = "synthetic"

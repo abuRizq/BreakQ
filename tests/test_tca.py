@@ -13,12 +13,13 @@ import math
 import pandas as pd
 import pytest
 
-from breakq.backtest import Backtester
-from breakq.config import EngineConfig, ExecutionConfig, RiskConfig, TCAConfig, load_config
-from breakq.data import SyntheticProvider
-from breakq.execution import BarView, ExecutionSimulator, Portfolio, TCAModel
-from breakq.models import Signal
-from breakq.signals import DonchianBreakout
+from breakq.application.backtest import Backtester
+from breakq.shared.config import EngineConfig, ExecutionConfig, RiskConfig, TCAConfig
+from breakq.infrastructure.config_loader import load_config
+from breakq.infrastructure.data import SyntheticProvider
+from breakq.domain.execution import BarView, ExecutionSimulator, Portfolio, TCAModel
+from breakq.domain.models import Signal
+from breakq.domain.signals import DonchianBreakout
 
 T0 = pd.Timestamp("2024-01-01", tz="UTC")
 T1 = pd.Timestamp("2024-01-01 01:00", tz="UTC")
@@ -219,7 +220,7 @@ def test_tca_enabled_backtest_costs_more_and_is_deterministic():
 def test_tca_ledger_logs_impact_and_partial_fill(tmp_path):
     import json
 
-    from breakq.ledger.writer import LedgerWriter
+    from breakq.infrastructure.ledger.writer import LedgerWriter
 
     provider = SyntheticProvider(seed=11)
     data = {s: provider.fetch_ohlcv(s, "1h", limit=2200) for s in SYMBOLS}

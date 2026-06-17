@@ -15,10 +15,11 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from breakq.backtest.metrics import compute_metrics
-from breakq.config import EngineConfig, load_config
-from breakq.models import Trade
-from breakq.wfocv import (
+from breakq.application.backtest.metrics import compute_metrics
+from breakq.shared.config import EngineConfig
+from breakq.infrastructure.config_loader import load_config
+from breakq.domain.models import Trade
+from breakq.application.wfocv import (
     CombinatorialPurgedCV,
     OverlappingWalkForward,
     PurgedCVBiasAudit,
@@ -29,8 +30,8 @@ from breakq.wfocv import (
     render_markdown,
     write_workspace,
 )
-from breakq.wfocv import EvalResult
-from breakq.wfocv.result import (
+from breakq.application.wfocv import EvalResult
+from breakq.application.wfocv.result import (
     DEPLOYABLE,
     FAIL,
     INSTITUTIONAL,
@@ -41,7 +42,7 @@ from breakq.wfocv.result import (
     WARN,
     WEAK,
 )
-from breakq.wfocv.stats import (
+from breakq.application.wfocv.stats import (
     deflated_sharpe,
     norm_cdf,
     norm_ppf,
@@ -49,7 +50,7 @@ from breakq.wfocv.stats import (
     per_bar_sharpe,
     probabilistic_sharpe,
 )
-from breakq.wfocv.windows import (
+from breakq.application.wfocv.windows import (
     bars_per_month,
     embargo_end,
     equal_time_blocks,

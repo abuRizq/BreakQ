@@ -1,7 +1,7 @@
 import numpy as np
 import pandas as pd
 
-from breakq.indicators import (
+from breakq.domain.indicators import (
     atr, choppiness_index, donchian, efficiency_ratio, ema, linreg_endpoint,
     percentile_rank, rsi, streak_true, zscore,
 )

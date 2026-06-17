@@ -9,11 +9,11 @@ import logging
 
 import pandas as pd
 
-from breakq.backtest import Backtester
-from breakq.config import load_config
-from breakq.data import BinanceProvider, CachedProvider
-from breakq.ledger.writer import NullLedgerWriter
-from breakq.signals import REGISTRY
+from breakq.application.backtest import Backtester
+from breakq.infrastructure.config_loader import load_config
+from breakq.infrastructure.data import BinanceProvider, CachedProvider
+from breakq.infrastructure.ledger.writer import NullLedgerWriter
+from breakq.domain.signals import REGISTRY
 
 logging.basicConfig(level=logging.WARNING)
 CONFIG = "config/backtest-fundamentals.yaml"

@@ -28,7 +28,7 @@ if sys.stdout and hasattr(sys.stdout, "reconfigure"):
 # Allow running from the project root without installing the package
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from breakq.backtest.analyzer import BacktestAnalyzer
+from breakq.application.backtest.analyzer import BacktestAnalyzer
 
 
 def resolve_paths(run_id: str, runs_dir: str = "runs", output_dir: str = "output"):

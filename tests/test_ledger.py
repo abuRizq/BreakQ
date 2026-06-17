@@ -14,10 +14,10 @@ import uuid
 import pandas as pd
 import pytest
 
-from breakq.backtest import Backtester
-from breakq.config import EngineConfig, LedgerConfig
-from breakq.data import SyntheticProvider
-from breakq.ledger import (
+from breakq.application.backtest import Backtester
+from breakq.shared.config import EngineConfig, LedgerConfig
+from breakq.infrastructure.data import SyntheticProvider
+from breakq.infrastructure.ledger import (
     LedgerWriter,
     NullLedgerWriter,
     build_blocked_update,
@@ -32,9 +32,9 @@ from breakq.ledger import (
     signal_features_df,
     terminal_outcomes_df,
 )
-from breakq.ledger.schema import SCHEMA_VERSION
-from breakq.models import ExitFill, Position, Signal, Trade
-from breakq.signals import DonchianBreakout, enrich
+from breakq.domain.telemetry.schema import SCHEMA_VERSION
+from breakq.domain.models import ExitFill, Position, Signal, Trade
+from breakq.domain.signals import DonchianBreakout, enrich
 
 
 # ─────────────────────────────────────────────────────────────────

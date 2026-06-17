@@ -1,9 +1,9 @@
 import numpy as np
 import pandas as pd
 
-from breakq.config import RiskConfig
-from breakq.signals import DonchianBreakout, build_signal, enrich
-from breakq.signals.scoring import composite, grade
+from breakq.shared.config import RiskConfig
+from breakq.domain.signals import DonchianBreakout, build_signal, enrich
+from breakq.domain.signals.scoring import composite, grade
 
 from conftest import make_breakout_df
 

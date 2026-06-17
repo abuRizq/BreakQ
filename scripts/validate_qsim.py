@@ -19,9 +19,9 @@ import logging
 
 from rich.console import Console
 
-from breakq.config import load_config
-from breakq.data import BinanceProvider, CachedProvider
-from breakq.qsim import QSIMHarness, QSIMMatrix, render_console
+from breakq.infrastructure.config_loader import load_config
+from breakq.infrastructure.data import BinanceProvider, CachedProvider
+from breakq.application.qsim import QSIMHarness, QSIMMatrix, render_console
 
 logging.basicConfig(level=logging.WARNING)
 console = Console()

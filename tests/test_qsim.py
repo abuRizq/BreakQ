@@ -14,9 +14,10 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from breakq.config import EngineConfig, load_config
-from breakq.models import Trade
-from breakq.qsim import (
+from breakq.shared.config import EngineConfig
+from breakq.infrastructure.config_loader import load_config
+from breakq.domain.models import Trade
+from breakq.application.qsim import (
     EngineReport,
     LeaveOneOutIsolator,
     ParameterPerturbationEngine,
@@ -28,9 +29,9 @@ from breakq.qsim import (
     numeric_params,
     worst_verdict,
 )
-from breakq.qsim.harness import EvalResult
-from breakq.qsim.report import render_markdown, write_workspace
-from breakq.qsim.result import FAIL, PASS, SKIP, WARN
+from breakq.application.qsim.harness import EvalResult
+from breakq.application.qsim.report import render_markdown, write_workspace
+from breakq.application.qsim.result import FAIL, PASS, SKIP, WARN
 
 
 # ───────────────────────────── helpers ─────────────────────────────

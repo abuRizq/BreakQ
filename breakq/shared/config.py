@@ -1,0 +1,445 @@
+"""Configuration: typed defaults and the pure deep-merge helper.
+
+This module is the source of truth for all engine defaults.  It imports only
+the stdlib + ``dataclasses`` — the YAML file load lives in
+``breakq.infrastructure.config_loader`` (the IO boundary).
+"""
+from __future__ import annotations
+
+import dataclasses
+import logging
+from dataclasses import dataclass, field
+
+log = logging.getLogger(__name__)
+
+DEFAULT_SYMBOLS = [
+    "BTCUSDT", "ETHUSDT", "SOLUSDT", "BNBUSDT", "XRPUSDT",
+    "ADAUSDT", "DOGEUSDT", "AVAXUSDT", "LINKUSDT", "DOTUSDT",
+]
+
+DEFAULT_STRATEGIES = {
+    "breakout": {"enabled": True},
+}
+
+DEFAULT_SCORE_WEIGHTS = {
+    "trend": 0.22,
+    "velocity": 0.18,
+    "volume": 0.18,
+    "quality": 0.18,
+    "structure": 0.14,
+    "rs": 0.10,
+    "news": 0.0,    # sentiment component; >0 only matters with fundamentals enabled
+}
+
+
+@dataclass
+class RiskConfig:
+    stop_atr_mult: float = 2.0          # initial stop distance in ATRs
+    target_r_multiples: tuple = (1.0, 2.0, 3.0)
+    risk_per_trade: float = 0.01        # fraction of equity risked per trade
+    max_position_pct: float = 0.25      # max notional as fraction of equity
+    max_open_positions: int = 5
+    qty_step: float = 0.0               # round qty down to this step (0 = no rounding)
+    min_score: float = 55.0             # minimum composite score to act on
+    allow_short: bool = True
+    # ── correlation-aware portfolio heat governor (off by default) ──
+    # Caps effective heat H = sqrt(w' C w): the correlation-adjusted sum of open
+    # risk.  Blocks a new entry that would push correlated same-direction heat
+    # over the cap (the mechanism behind correlation-crash blow-ups).  See
+    # breakq/risk/governor.py.  0 = disabled (raw max_open_positions only).
+    max_portfolio_heat: float = 0.0     # cap on sqrt(w'Cw) as a fraction of equity
+    corr_lookback: int = 30             # trailing bars for the entry-time correlation matrix
+    corr_floor: float = 0.0             # floor off-diagonal correlations (conservative); 0 = raw
+    # Rolling-window realized-loss circuit breaker: pause NEW entries when the
+    # book takes a fast synchronized hit (a correlation crash materializing).
+    heat_brake_loss: float = 0.0        # 0 = off; pause entries when trailing realized loss > this fraction of equity
+    heat_brake_lookback: int = 42       # trailing bars for the realized-loss window (~1 week on 4h)
+
+
+# ── TCA: Transaction Cost Analysis (Almgren-Chriss market-impact model) ──────
+# An institutional execution model that replaces the naive static-slippage fill
+# with a concave (square-root law) market-impact estimate, hard participation
+# ceilings (capacity-aware partial fills, not runaway slippage), and asymmetric
+# maker/taker costs.  OFF by default: when ``enabled`` is false the simulator
+# keeps its legacy static-bps behaviour bit-for-bit (so the validated production
+# results and the no-lookahead tests are unchanged).  See breakq/execution/tca.py.
+@dataclass
+class TCAConfig:
+    enabled: bool = False               # engage the dynamic TCA model (else static slippage)
+    # ── Pillar 1: square-root law of market impact ──
+    gamma_constant: float = 0.2         # empirical impact coefficient (tuning knob)
+    vol_ratio_cap: float = 3.0          # clip current_ATR/median_ATR here (news-spike guard)
+    # Absolute order size = position notional * (simulated_capital / backtest equity).
+    # 0 => no AUM upscaling: use the backtest's own notional (a tiny book has ~no
+    # impact, which is correct).  Set this to a realistic institutional AUM to
+    # stress capacity regardless of the backtest's nominal initial_equity.
+    simulated_capital: float = 0.0
+    # ── Pillar 2: participation-rate ceiling ──
+    max_participation_rate: float = 0.10  # cap order as a fraction of the bar's traded notional
+    # ── Pillar 3: asymmetric maker/taker + capped gaps ──
+    maker_spread_bps: float = 1.0       # baseline limit/take-profit (maker) cost
+    taker_spread_bps: float = 5.0       # baseline stop/market (taker) spread, added to impact
+    gap_multiplier: float = 2.0         # fixed (NOT exponential) penalty when a gap blows a stop
+
+
+@dataclass
+class ExecutionConfig:
+    slippage_bps: float = 5.0           # adverse slippage on market/stop fills
+    commission_bps: float = 10.0        # per-side commission (taker)
+    tp1_fraction: float = 0.5           # fraction scaled out at first target
+    breakeven_after_tp1: bool = True
+    trail_atr_mult: float = 3.0         # chandelier trail distance in ATRs
+    trail_from_entry: bool = False      # trail immediately vs. only after TP1
+    exit_at_final_target: bool = True   # take remainder off at last R target
+    tca: TCAConfig = field(default_factory=TCAConfig)
+
+
+@dataclass
+class ScanConfig:
+    provider: str = "binance"
+    symbols: list = field(default_factory=lambda: list(DEFAULT_SYMBOLS))
+    timeframe: str = "4h"
+    lookback_bars: int = 420            # bars fetched per scan (>=210 for trend filter)
+    poll_seconds: int = 300
+    cooldown_bars: int = 12             # min bars between repeat signals per (sym, strat, dir)
+
+
+@dataclass
+class BacktestConfig:
+    initial_equity: float = 100_000.0
+    bars: int = 3000
+    warmup_bars: int = 210              # bars skipped before signals are eligible
+    start_date: str | None = None       # YYYY-MM-DD; if set, slice data from this date
+    end_date: str | None = None         # YYYY-MM-DD inclusive; if set, slice data up to this date
+
+
+@dataclass
+class PathsConfig:
+    db_path: str = "data/breakq.db"
+    # ── Separation of Consumption Concerns (see breakq/artifacts) ──
+    # Each backtest run is a self-contained workspace under runs/<run_id>/ with
+    # machine/ (ML), agent/ (LLM) and human/ (PM) tiers.  Continuous live modes
+    # (scan/run/paper) stream into sessions/ instead — they have no discrete run.
+    runs_dir: str = "runs"
+    sessions_dir: str = "sessions"
+    jsonl_path: str = "sessions/signals.jsonl"   # live-alert sink
+    cache_dir: str = ".cache"
+    # Legacy flat dump.  Production no longer writes here; retained only so the
+    # analyzer can still *read* pre-overhaul artifacts via a fallback path.
+    output_dir: str = "output"
+
+
+@dataclass
+class AlertsConfig:
+    console: bool = True
+    jsonl: bool = True
+    webhook_url: str = ""               # optional: Discord/Slack-compatible JSON POST
+
+
+@dataclass
+class LedgerConfig:
+    enabled: bool = True
+    # Live modes (scan/run/paper) append to a per-day session ledger.  Backtests
+    # ignore this template entirely: their ledger is owned by the run workspace
+    # and written per-run to runs/<run_id>/machine/ledger.jsonl (no more per-day
+    # aggregation across unrelated runs).
+    path_template: str = "sessions/{mode}/ledger_{date}.jsonl"
+    buffer_size: int = 100
+    include_vetoed: bool = True     # log vetoed signals (score < min_score)
+    include_stale: bool = False     # log stale signals (ATR invalid / warmup)
+    compress_on_close: bool = False # gzip the file when the writer closes
+
+
+@dataclass
+class FundamentalsConfig:
+    """Fundamental & news filter: event blackout windows + news sentiment.
+
+    Disabled by default so existing configs and backtests are unchanged.
+    """
+    enabled: bool = False
+    news_provider: str = "cryptocompare"  # cryptocompare | file | none
+    news_file: str = ""                   # JSONL headlines (required for 'file')
+    calendar_file: str = ""               # YAML scheduled-event calendar (optional)
+    sentiment_veto: float = 0.5           # veto conflicting signals at |sentiment| >= this (0 = off)
+    sentiment_lookback_hours: float = 24.0
+    sentiment_half_life_hours: float = 6.0  # recency decay of headline weight
+    blackout_pre_hours: float = 12.0      # no new entries this long before an event
+    blackout_post_hours: float = 2.0      # ... and this long after it
+    min_impact: str = "high"              # blackout applies to events >= this impact
+    cache_ttl_seconds: int = 300          # live news API cache per asset
+
+
+# ── QSIM: Quantitative Stress-test & Structural Immunity Matrix ──────────────
+# A firewall against illusory profits / curve-fitting.  Four engines (each a
+# dataclass below) run the *same* backtest pipeline under adversarial inputs and
+# emit a PASS / WARN / FAIL verdict.  All defaults are conservative,
+# institutional-grade thresholds; tune via a `qsim:` block in YAML.  See
+# breakq/qsim/ for the engine implementations.
+@dataclass
+class QSIMPerturbationConfig:
+    """Engine 1 — Parameter Perturbation (the Fragility Scanner / lucky-cell detector)."""
+    enabled: bool = True
+    noise: float = 0.10              # +/- relative perturbation envelope per param
+    samples: int = 32               # joint Monte-Carlo perturbations of the param vector
+    grid_points: int = 4            # per-parameter 1-D sensitivity scan points
+    metric: str = "sharpe"          # primary metric judged for the plateau
+    min_pass_rate: float = 0.70     # >= this fraction of perturbations must stay profitable
+    min_median_ratio: float = 0.55  # median(perturbed metric) / baseline must be >= this
+    max_cv: float = 0.60            # coefficient of variation cap (needle = high dispersion)
+    profit_sharpe_floor: float = 0.0  # a perturbation is "profitable" if sharpe > this ...
+    profit_pf_floor: float = 1.0      # ... and profit_factor > this
+    params: list = field(default_factory=list)  # [] = auto: every numeric scalar param of enabled strategies
+
+
+@dataclass
+class QSIMWalkForwardConfig:
+    """Engine 2 — Walk-Forward Degradation (the Lookahead / overfit detector)."""
+    enabled: bool = True
+    n_splits: int = 5               # number of sequential folds across the timeline
+    scheme: str = "anchored"        # anchored (expanding IS) | rolling (1:1 trailing IS)
+    metric: str = "sharpe"
+    min_wfe: float = 0.30           # walk-forward efficiency floor: mean(OOS)/mean(IS)
+    max_degradation: float = 0.75   # max mean fractional Sharpe drop IS->OOS before WARN
+    oos_sharpe_floor: float = 0.25  # OOS mean Sharpe hard floor (collapse => FAIL)
+    min_oos_trades: int = 5         # OOS windows with fewer trades are excluded as non-evaluable
+
+
+@dataclass
+class QSIMLeaveOneOutConfig:
+    """Engine 3 — Leave-One-Out Cross-Validation (the Asset-Bias Shield)."""
+    enabled: bool = True
+    max_pnl_share: float = 0.50     # max share of total positive PnL any single asset may own
+    min_remaining_pf: float = 1.0   # dropping any one asset must leave PF >= this
+    require_profitable_without_any: bool = True  # remaining book must stay net-positive
+
+
+@dataclass
+class QSIMSignificanceConfig:
+    """Engine 4 — Statistical Significance Gate (the Noise Filter)."""
+    enabled: bool = True
+    min_trades: int = 30            # hard floor on total trade count
+    min_trades_per_leg: int = 20    # hard floor per strategy leg (catches thin overlays)
+    alpha: float = 0.05             # significance level for the mean-R t-test
+    bootstrap: int = 2000           # bootstrap resamples for the Sharpe/mean-R CI (0 = off)
+
+
+@dataclass
+class QSIMConfig:
+    enabled: bool = True
+    seed: int = 7                   # RNG seed -> perturbation + bootstrap are reproducible
+    fail_fast: bool = False         # stop at the first FAIL instead of running every engine
+    perturbation: QSIMPerturbationConfig = field(default_factory=QSIMPerturbationConfig)
+    walkforward: QSIMWalkForwardConfig = field(default_factory=QSIMWalkForwardConfig)
+    leave_one_out: QSIMLeaveOneOutConfig = field(default_factory=QSIMLeaveOneOutConfig)
+    significance: QSIMSignificanceConfig = field(default_factory=QSIMSignificanceConfig)
+
+
+# ── MOFP: Multi-Objective Fitness & Penalty Engine ──────────────────────────
+# A holistic "Health Supervisor" that defends against Metric Tunnel Vision
+# (Goodhart's Law): optimizing one headline number (returns / Sharpe) while
+# silently destroying other structural pillars (win rate, drawdown duration,
+# trade frequency).  MOFP blends GROWTH + CAPITAL-PROTECTION + OPERATIONAL-HEALTH
+# into one 0-100 fitness score, applies trade-off degradation penalties when
+# comparing an update against a baseline, and enforces absolute kill-switches
+# that zero the score regardless of PnL.  All defaults are conservative,
+# institutional-grade thresholds; tune via a `mofp:` block in YAML.  See
+# breakq/mofp/ for the implementation.
+@dataclass
+class MOFPWeightsConfig:
+    """Top-level weights of the three fitness categories (need not sum to 1;
+    they are renormalized).  Each category blends its own sub-metrics."""
+    growth: float = 0.35              # CAGR + profit factor
+    capital_protection: float = 0.35  # max-drawdown depth + drawdown duration
+    operational_health: float = 0.30  # win rate + avg R + trade frequency
+
+
+@dataclass
+class MOFPNormalizationConfig:
+    """Saturating thresholds that map each raw metric onto a [0, 1] sub-score,
+    plus the within-category sub-weights.  A metric at/above its *target*
+    scores 1.0; at/below its *floor* scores 0.0 (linear ramp between)."""
+    # Growth
+    cagr_floor: float = 0.0          # 0% CAGR -> 0.0
+    cagr_target: float = 0.50        # +50%/yr -> 1.0
+    pf_floor: float = 1.0            # breakeven PF -> 0.0
+    pf_target: float = 2.0           # PF 2.0 -> 1.0
+    w_cagr: float = 0.5
+    w_pf: float = 0.5
+    # Capital protection (lower is better -> inverted ramp)
+    max_dd_good: float = 0.0         # 0% drawdown -> 1.0
+    max_dd_bad: float = 0.30         # 30% drawdown -> 0.0
+    dd_duration_good_frac: float = 0.0   # 0% of history underwater -> 1.0
+    dd_duration_bad_frac: float = 0.50   # 50%+ of history underwater -> 0.0
+    w_max_dd: float = 0.6
+    w_dd_duration: float = 0.4
+    # Operational health
+    win_rate_floor: float = 0.30     # 30% win rate -> 0.0
+    win_rate_target: float = 0.60    # 60% -> 1.0
+    avg_r_floor: float = 0.0         # 0R expectancy -> 0.0
+    avg_r_target: float = 0.50       # +0.5R -> 1.0
+    trade_freq_floor: float = 4.0    # <4 trades/yr -> 0.0 (extreme inactivity)
+    trade_freq_target: float = 24.0  # 24 trades/yr -> 1.0
+    trade_freq_hyper: float = 1500.0 # above this, soft over-trading decay
+    w_win_rate: float = 0.34
+    w_avg_r: float = 0.33
+    w_trade_freq: float = 0.33
+
+
+@dataclass
+class MOFPKillSwitchConfig:
+    """Absolute operational floors.  Violating ANY one forces the fitness score
+    to 0 and the status to NON_VIABLE, regardless of headline PnL / Sharpe."""
+    max_drawdown_limit: float = 0.40   # |max DD| > 40% -> non-viable (institutional ruin)
+    win_rate_floor: float = 0.25       # win rate < 25% -> psychologically untradeable
+    concentration_limit: float = 0.70  # one asset owns > 70% of positive PnL -> toxic
+    min_assets_for_concentration: int = 3  # concentration gate needs a real universe
+    min_profit_factor: float = 1.0     # PF <= 1 (loses money) -> non-viable
+
+
+@dataclass
+class MOFPPenaltyConfig:
+    """Trade-off Degradation (the Veto System).  When a *new* result is compared
+    against a *baseline*, each pillar that degrades beyond its tolerance accrues
+    a penalty; a degradation that coincides with a headline improvement (the
+    Goodhart signature) is amplified.  The aggregate penalty (0-1) discounts the
+    fitness score; crossing ``reject_threshold`` marks the update REJECTED."""
+    max_dd_worsen_tol: float = 0.15     # relative deepening of |max DD| allowed
+    dd_duration_worsen_tol: float = 0.25  # relative growth of drawdown duration allowed
+    win_rate_drop_tol: float = 0.05     # absolute win-rate drop allowed
+    avg_r_drop_tol: float = 0.10        # absolute avg-R drop allowed
+    profit_factor_drop_tol: float = 0.15  # relative PF drop allowed
+    trade_collapse_tol: float = 0.40    # relative drop in trade count allowed
+    concentration_rise_tol: float = 0.15  # absolute rise in top-asset PnL share allowed
+    goodhart_amplifier: float = 1.5     # multiplier when a pillar degrades AND headline improves
+    reject_threshold: float = 0.35      # aggregate penalty -> status REJECTED
+    # pillar weights (relative importance in the aggregate penalty)
+    w_max_dd: float = 1.0
+    w_dd_duration: float = 0.7
+    w_win_rate: float = 1.0
+    w_avg_r: float = 0.8
+    w_profit_factor: float = 1.0
+    w_trades: float = 0.7
+    w_concentration: float = 0.9
+
+
+@dataclass
+class MOFPConfig:
+    enabled: bool = True
+    healthy_floor: float = 70.0        # score >= this -> HEALTHY
+    acceptable_floor: float = 50.0     # score >= this -> ACCEPTABLE (else WEAK)
+    weights: MOFPWeightsConfig = field(default_factory=MOFPWeightsConfig)
+    normalization: MOFPNormalizationConfig = field(default_factory=MOFPNormalizationConfig)
+    kill_switch: MOFPKillSwitchConfig = field(default_factory=MOFPKillSwitchConfig)
+    penalty: MOFPPenaltyConfig = field(default_factory=MOFPPenaltyConfig)
+
+
+# ── WFO-CV: Hybrid Cross-Validation & Temporal Isolation Engine ──────────────
+# A statistically rigorous, institutional-grade validation protocol that sits
+# ABOVE a single backtest.  Where QSIM perturbs the inputs of one chronological
+# run and MOFP audits its holistic health, WFO-CV attacks the most dangerous
+# illusion of all: that a strategy's edge is real when it was in fact a property
+# of ONE specific path through history.  It re-runs the *same* production
+# pipeline (the core no-lookahead invariant) under three temporal periods —
+#   1. WFO       overlapping rolling/expanding train→OOS windows (Temporal Validator)
+#   2. Purged CV purged K-fold + a Probabilistic / Deflated-Sharpe bias audit
+#   3. CPCV      thousands of synthetic trajectories recombined from real purged
+#                OOS blocks (Path Simulator) → an OOS metric *distribution*
+# — and folds them into one deterministic institutional verdict.  All slicing is
+# on REAL historical data (the synthetic *paths* of CPCV are recombinations of
+# real blocks, never fabricated prices).  See breakq/wfocv/ for the engines.
+@dataclass
+class WFOCVWalkForwardConfig:
+    """Engine 1 — Overlapping Walk-Forward Optimizer (the Temporal Validator)."""
+    enabled: bool = True
+    train_months: float = 24.0       # in-sample window length
+    test_months: float = 6.0         # out-of-sample (OOS) window length
+    step_months: float = 6.0         # advance per fold (overlap = train - step months)
+    scheme: str = "rolling"          # rolling (fixed-length train) | anchored (expanding train)
+    metric: str = "sharpe"           # primary degradation metric
+    min_oos_expectancy: float = 0.0  # mean OOS avg-R must strictly exceed this
+    min_positive_fraction: float = 0.60  # >= this share of OOS folds must be net-positive
+    min_wfe: float = 0.30            # walk-forward efficiency floor = mean(OOS)/mean(IS)
+    oos_sharpe_floor: float = 0.0    # mean OOS metric hard floor (collapse => FAIL)
+    max_degradation: float = 0.75    # max mean fractional IS->OOS metric drop before WARN
+    min_oos_trades: int = 5          # OOS folds with fewer trades are non-evaluable
+
+
+@dataclass
+class WFOCVPurgedConfig:
+    """Engine 2 — Purged K-Fold CV & Bias Audit (PSR / Deflated Sharpe Ratio).
+
+    Purged K-fold removes boundary leakage; the audit then haircuts the observed
+    Sharpe for non-normality AND for multiple-testing selection bias (the
+    Deflated Sharpe Ratio), the canonical defence against an over-fit headline.
+    """
+    enabled: bool = True
+    n_folds: int = 6                 # contiguous purged OOS folds across the timeline
+    embargo_frac: float = 0.01       # embargo as a fraction of fold bars (leakage gap at the seam)
+    purge_bars: int = 0              # extra bars trimmed at each fold edge (0 => warmup-driven)
+    n_trials: int = 0                # multiple-testing trial count for the DSR (0 => use n_folds)
+    min_psr: float = 0.90            # Probabilistic Sharpe floor P[SR>0]; below => not significant
+    min_dsr: float = 0.50            # Deflated Sharpe floor (multiple-testing-adjusted) => FAIL below
+    min_positive_fraction: float = 0.55  # >= this share of folds net-positive
+    metric: str = "sharpe"
+
+
+@dataclass
+class WFOCVCPCVConfig:
+    """Engine 3 — Combinatorial Purged Cross-Validation (the Path Simulator)."""
+    enabled: bool = True
+    n_groups: int = 12               # N contiguous purged blocks of the real timeline
+    test_groups: int = 6             # k blocks recombined per synthetic path => C(N,k) paths
+    embargo_frac: float = 0.01       # embargo trimmed at each block's trailing seam
+    purge_bars: int = 0              # extra bars trimmed per block edge (0 => warmup-driven)
+    max_paths: int = 5000            # hard cap on enumerated/sampled paths
+    target_paths: int = 1000         # top up with seeded block-bootstrap resamples to reach this
+    min_group_bars: int = 0          # min bars/block (0 => warmup_bars + 60); N shrinks if history is short
+    min_profitable_fraction: float = 0.60  # >= this share of paths net-positive => robust
+    min_median_sharpe: float = 0.30  # median path Sharpe floor (collapse => FAIL)
+    drawdown_ruin: float = 0.40      # 5th-percentile path MaxDD worse than this => tail-risk FAIL
+
+
+@dataclass
+class WFOCVConfig:
+    enabled: bool = True
+    seed: int = 7                    # RNG seed -> CPCV path sampling is reproducible
+    # Final-verdict banding over the composite robustness index (0-100).  These
+    # produce the deterministic 5-level institutional verdict.
+    institutional_floor: float = 80.0  # all-PASS & index >= this => INSTITUTIONAL_GRADE
+    robust_floor: float = 65.0         # all-PASS & index >= this => ROBUST
+    deployable_floor: float = 50.0     # no-FAIL & index >= this => DEPLOYABLE
+    overfit_ceiling: float = 35.0      # a FAIL with index below this => OVERFIT (else WEAK)
+    walkforward: WFOCVWalkForwardConfig = field(default_factory=WFOCVWalkForwardConfig)
+    purged_cv: WFOCVPurgedConfig = field(default_factory=WFOCVPurgedConfig)
+    cpcv: WFOCVCPCVConfig = field(default_factory=WFOCVCPCVConfig)
+
+
+@dataclass
+class EngineConfig:
+    risk: RiskConfig = field(default_factory=RiskConfig)
+    execution: ExecutionConfig = field(default_factory=ExecutionConfig)
+    scan: ScanConfig = field(default_factory=ScanConfig)
+    backtest: BacktestConfig = field(default_factory=BacktestConfig)
+    paths: PathsConfig = field(default_factory=PathsConfig)
+    alerts: AlertsConfig = field(default_factory=AlertsConfig)
+    ledger: LedgerConfig = field(default_factory=LedgerConfig)
+    fundamentals: FundamentalsConfig = field(default_factory=FundamentalsConfig)
+    qsim: QSIMConfig = field(default_factory=QSIMConfig)
+    mofp: MOFPConfig = field(default_factory=MOFPConfig)
+    wfocv: WFOCVConfig = field(default_factory=WFOCVConfig)
+    strategies: dict = field(default_factory=lambda: {k: dict(v) for k, v in DEFAULT_STRATEGIES.items()})
+    score_weights: dict = field(default_factory=lambda: dict(DEFAULT_SCORE_WEIGHTS))
+
+
+def _apply(dc, data: dict, path: str) -> None:
+    for key, value in data.items():
+        if not hasattr(dc, key):
+            log.warning("config: ignoring unknown key %s.%s", path, key)
+            continue
+        current = getattr(dc, key)
+        if dataclasses.is_dataclass(current) and isinstance(value, dict):
+            _apply(current, value, f"{path}.{key}")
+        elif isinstance(current, tuple) and isinstance(value, (list, tuple)):
+            setattr(dc, key, tuple(value))
+        else:
+            setattr(dc, key, value)

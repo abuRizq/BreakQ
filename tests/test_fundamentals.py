@@ -13,11 +13,12 @@ from datetime import datetime, timedelta, timezone
 import pandas as pd
 import pytest
 
-from breakq.config import EngineConfig, FundamentalsConfig, load_config
-from breakq.data import SyntheticProvider
-from breakq.backtest import Backtester
-from breakq.engine import Scanner
-from breakq.fundamentals import (
+from breakq.shared.config import EngineConfig, FundamentalsConfig
+from breakq.infrastructure.config_loader import load_config
+from breakq.infrastructure.data import SyntheticProvider
+from breakq.application.backtest import Backtester
+from breakq.application.scanning import Scanner
+from breakq.infrastructure.fundamentals import (
     CalendarEvent,
     EventCalendar,
     FileNewsProvider,
@@ -29,8 +30,8 @@ from breakq.fundamentals import (
     base_asset,
     score_text,
 )
-from breakq.ledger import LedgerWriter, load_raw
-from breakq.signals import DonchianBreakout
+from breakq.infrastructure.ledger import LedgerWriter, load_raw
+from breakq.domain.signals import DonchianBreakout
 
 from conftest import make_breakout_df
 

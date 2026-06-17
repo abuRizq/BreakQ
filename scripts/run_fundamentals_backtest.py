@@ -26,14 +26,15 @@ from datetime import datetime, timezone
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
 
-from breakq.backtest import Backtester
-from breakq.config import EngineConfig, load_config
-from breakq.data import SyntheticProvider
-from breakq.fundamentals import FundamentalFilter
-from breakq.fundamentals.events import EventCalendar
-from breakq.fundamentals.news import FileNewsProvider
-from breakq.ledger import LedgerWriter, load_raw, reconstruct_ledger
-from breakq.signals import DonchianBreakout
+from breakq.application.backtest import Backtester
+from breakq.shared.config import EngineConfig
+from breakq.infrastructure.config_loader import load_config
+from breakq.infrastructure.data import SyntheticProvider
+from breakq.infrastructure.fundamentals import FundamentalFilter
+from breakq.infrastructure.fundamentals.events import EventCalendar
+from breakq.infrastructure.fundamentals.news import FileNewsProvider
+from breakq.infrastructure.ledger import LedgerWriter, load_raw, reconstruct_ledger
+from breakq.domain.signals import DonchianBreakout
 
 # Import the news generator
 from generate_historical_news import generate_headlines
@@ -89,7 +90,7 @@ def run_pipeline(seed: int = 42, bars: int = 3000) -> dict:
     print(f"Generated {len(records)} headlines -> {news_path}")
 
     # Quick sentiment distribution
-    from breakq.fundamentals.sentiment import score_text
+    from breakq.infrastructure.fundamentals.sentiment import score_text
     scores = [score_text(r["title"]) for r in records]
     pos = sum(1 for s in scores if s > 0.1)
     neg = sum(1 for s in scores if s < -0.1)

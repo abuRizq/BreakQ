@@ -19,12 +19,12 @@ import logging
 
 from rich.console import Console
 
-from breakq.backtest import Backtester
-from breakq.config import load_config
-from breakq.data import BinanceProvider, CachedProvider
-from breakq.ledger.writer import NullLedgerWriter
-from breakq.mofp import FitnessInputs, MOFPEngine, render_console
-from breakq.mofp.engine import HEALTHY, ACCEPTABLE, NON_VIABLE, REJECTED, WEAK
+from breakq.application.backtest import Backtester
+from breakq.infrastructure.config_loader import load_config
+from breakq.infrastructure.data import BinanceProvider, CachedProvider
+from breakq.infrastructure.ledger.writer import NullLedgerWriter
+from breakq.application.mofp import FitnessInputs, MOFPEngine, render_console
+from breakq.application.mofp.engine import HEALTHY, ACCEPTABLE, NON_VIABLE, REJECTED, WEAK
 
 logging.basicConfig(level=logging.WARNING)
 console = Console()
@@ -32,7 +32,7 @@ CONFIG = "config/backtest-fundamentals.yaml"
 
 
 def _backtest(cfg):
-    from breakq.cli import build_strategies
+    from breakq.interface.cli import build_strategies
     provider = CachedProvider(BinanceProvider(), cache_dir=cfg.paths.cache_dir)
     data = {s: provider.fetch_ohlcv(s, cfg.scan.timeframe, limit=cfg.backtest.bars)
             for s in cfg.scan.symbols}

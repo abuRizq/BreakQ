@@ -11,18 +11,18 @@ import json
 import pandas as pd
 import pytest
 
-from breakq.artifacts import (
+from breakq.application.artifacts import (
     RunWorkspace,
     build_agent_summary,
     build_dashboard_html,
     finalize_backtest,
 )
-from breakq.backtest import Backtester
-from breakq.backtest.analyzer import BacktestAnalyzer
-from breakq.config import EngineConfig
-from breakq.data import SyntheticProvider
-from breakq.ledger import LedgerWriter
-from breakq.signals import DonchianBreakout
+from breakq.application.backtest import Backtester
+from breakq.application.backtest.analyzer import BacktestAnalyzer
+from breakq.shared.config import EngineConfig
+from breakq.infrastructure.data import SyntheticProvider
+from breakq.infrastructure.ledger import LedgerWriter
+from breakq.domain.signals import DonchianBreakout
 
 
 # ─────────────────────────────────────────────────────────────────

@@ -2,10 +2,10 @@ import math
 
 import pytest
 
-from breakq.backtest import Backtester
-from breakq.config import EngineConfig
-from breakq.data import SyntheticProvider
-from breakq.signals import DonchianBreakout
+from breakq.application.backtest import Backtester
+from breakq.shared.config import EngineConfig
+from breakq.infrastructure.data import SyntheticProvider
+from breakq.domain.signals import DonchianBreakout
 
 SYMBOLS = ["ALPHA", "BETA", "GAMMA"]
 VALID_REASONS = {"stop", "stop_gap", "tp1", "target", "end_of_data"}

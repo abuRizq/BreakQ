@@ -8,7 +8,7 @@ import time
 
 import pandas as pd
 
-from breakq.data import BinanceProvider
+from breakq.infrastructure.data import BinanceProvider
 
 
 class _FakeResponse:

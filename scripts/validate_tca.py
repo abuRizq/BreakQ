@@ -27,11 +27,12 @@ import math
 
 from rich.console import Console
 
-from breakq.backtest import Backtester
-from breakq.config import TCAConfig, load_config
-from breakq.data import BinanceProvider, CachedProvider
-from breakq.execution import TCAModel
-from breakq.ledger.writer import NullLedgerWriter
+from breakq.application.backtest import Backtester
+from breakq.shared.config import TCAConfig
+from breakq.infrastructure.config_loader import load_config
+from breakq.infrastructure.data import BinanceProvider, CachedProvider
+from breakq.domain.execution import TCAModel
+from breakq.infrastructure.ledger.writer import NullLedgerWriter
 
 logging.basicConfig(level=logging.WARNING)
 console = Console()
@@ -39,7 +40,7 @@ CONFIG = "config/backtest-fundamentals.yaml"
 
 
 def _backtest(cfg):
-    from breakq.cli import build_strategies
+    from breakq.interface.cli import build_strategies
     provider = CachedProvider(BinanceProvider(), cache_dir=cfg.paths.cache_dir)
     data = {s: provider.fetch_ohlcv(s, cfg.scan.timeframe, limit=cfg.backtest.bars)
             for s in cfg.scan.symbols}
