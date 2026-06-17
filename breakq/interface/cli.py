@@ -9,6 +9,7 @@
 from __future__ import annotations
 
 import argparse
+import json
 import logging
 import sys
 from datetime import datetime, timezone
@@ -22,7 +23,7 @@ from breakq.infrastructure.alerts import build_notifier
 from breakq.application.artifacts import RunWorkspace, finalize_backtest
 from breakq.application.backtest import Backtester
 from breakq.application.backtest.reports import generate_detailed_reports
-from breakq.shared.config import EngineConfig
+from breakq.shared.config import EngineConfig, set_path
 from breakq.infrastructure.config_loader import load_config
 from breakq.infrastructure.data import BinanceProvider, CachedProvider, DataError, SyntheticProvider, YahooProvider
 from breakq.application.scanning import PaperTrader, Scanner
@@ -94,6 +95,113 @@ def _apply_overrides(cfg: EngineConfig, args) -> None:
         cfg.backtest.start_date = args.start
     if getattr(args, "end", None):
         cfg.backtest.end_date = args.end
+
+
+# ---------------------------------------------------------------- agent I/O
+# A closed-loop optimizer agent needs two things the human CLI never did: a way
+# to *inject* a specific parameter set without authoring a YAML file (``--set``),
+# and a way to *read back* a rich, machine-parseable verdict that explains WHY a
+# strategy failed so the agent can adjust (``--json``).  Both are additive: when
+# neither flag is given the CLI behaves exactly as before.
+
+def _apply_set_overrides(cfg: EngineConfig, args) -> None:
+    """Apply every repeated ``--set KEY=VALUE`` onto the loaded config.
+
+    The dotted-path walking + coercion lives in ``shared.config.set_path`` (the
+    layer that owns the dataclasses); here we just parse the CLI token and map a
+    bad key/value to a clean usage error.  Unlike a YAML merge, a typo is fatal —
+    an override the agent *thinks* it applied silently doing nothing is dangerous.
+    """
+    for item in getattr(args, "set", None) or []:
+        if "=" not in item:
+            raise SystemExit(f"--set expects KEY=VALUE, got {item!r}")
+        key, _, raw = item.partition("=")
+        try:
+            set_path(cfg, key, raw)
+        except (KeyError, ValueError) as exc:
+            raise SystemExit(f"--set {item!r}: {exc}") from exc
+
+
+def _report_verdict(report) -> str:
+    """The headline verdict of any protocol report (schema-agnostic)."""
+    for attr in ("final_verdict", "overall", "status"):
+        v = getattr(report, attr, None)
+        if v:
+            return v
+    return "UNKNOWN"
+
+
+def _write_envelope(payload: dict) -> None:
+    """Serialize one agent envelope to stdout — the single clean JSON channel."""
+    sys.stdout.write(json.dumps(payload, indent=2, default=str) + "\n")
+    sys.stdout.flush()
+
+
+def _emit_json(command: str, report, exit_code: int, *, workspace=None,
+               artifacts=None) -> int:
+    """Write one agent-facing JSON envelope to stdout and return ``exit_code``.
+
+    ``feedback`` is the protocol's curated agent-tier ``summary()`` — the verdict
+    plus the per-engine reasons and scalar metrics that explain *why*, which is
+    what an optimizer reads to deduce the next parameter move.  The full granular
+    ``to_dict()`` is intentionally *not* duplicated here (it is a strict superset
+    of the summary and can be bulky); it is written to the run workspace's
+    ``machine/<protocol>.json``, reachable via ``workspace`` / ``artifacts``.
+    """
+    payload = {
+        "schema": "breakq.agent/1",
+        "command": command,
+        "verdict": _report_verdict(report),
+        "passed": exit_code == 0,
+        "exit_code": exit_code,
+        "feedback": report.summary(),
+    }
+    if workspace:
+        payload["workspace"] = str(workspace)
+    if artifacts:
+        payload["artifacts"] = artifacts
+    _write_envelope(payload)
+    return exit_code
+
+
+def _emit_json_error(command: str, message: str) -> int:
+    """Emit a JSON envelope for an early failure (e.g. no data) to stdout."""
+    _write_envelope({
+        "schema": "breakq.agent/1",
+        "command": command,
+        "verdict": "ERROR",
+        "passed": False,
+        "exit_code": 1,
+        "error": message,
+    })
+    return 1
+
+
+def _finish_protocol(command, report, rc, cfg, args, *, render_console,
+                     write_workspace, label, human_extra_key=None) -> int:
+    """Shared tail for the validation-protocol commands.
+
+    Seals the run workspace, then either emits the agent JSON envelope (``--json``)
+    or renders the console verdict + tier paths.  ``render_console`` /
+    ``write_workspace`` are the protocol's own reporters (each lives in its own
+    package), ``label`` is both the console header and the ``machine`` artifact key
+    (they coincide for every protocol), and ``human_extra_key`` appends a second
+    human-tier artifact (wfocv's tearsheet).
+    """
+    out = write_workspace(report, cfg.paths.runs_dir)
+    if getattr(args, "json", False):
+        return _emit_json(command, report, rc, workspace=out["root"],
+                          artifacts=out["artifacts"])
+    render_console(report, console)
+    arts = out["artifacts"]
+    human = arts["human"]["report"]
+    if human_extra_key:
+        human += f" | {arts['human'][human_extra_key]}"
+    console.print(f"\n[bold]{label} workspace[/bold] -> {out['root']}")
+    console.print(f"  [cyan]machine[/cyan] {arts['machine'][label]}")
+    console.print(f"  [cyan]agent[/cyan]   {arts['agent']['summary']}")
+    console.print(f"  [cyan]human[/cyan]   {human}")
+    return rc
 
 
 def make_fundamentals(cfg: EngineConfig) -> FundamentalFilter:
@@ -257,9 +365,12 @@ def _fetch_universe(cfg: EngineConfig, args) -> tuple[dict, object]:
 
 
 def cmd_backtest(cfg: EngineConfig, args) -> int:
+    json_mode = getattr(args, "json", False)
     strategies = build_strategies(cfg)
     data, provider = _fetch_universe(cfg, args)
     if not data:
+        if json_mode:
+            return _emit_json_error("backtest", "no data available for any symbol")
         console.print("[red]no data available for any symbol[/red]")
         return 1
 
@@ -280,42 +391,49 @@ def cmd_backtest(cfg: EngineConfig, args) -> int:
     bt.ledger.close()
 
     m = result.metrics
-    table = Table(title=f"Backtest - {len(data)} symbols, {cfg.scan.timeframe}, "
-                        f"{', '.join(s.name for s in strategies)}")
-    table.add_column("metric")
-    table.add_column("value", justify="right")
-    order = [
-        "initial_equity", "final_equity", "total_return", "cagr", "sharpe", "sortino",
-        "max_drawdown", "calmar", "volatility_ann", "trades", "win_rate", "profit_factor",
-        "avg_r", "best_r", "worst_r", "avg_bars_held", "total_fees",
-    ]
-    for key in order:
-        if key in m:
-            table.add_row(key, _fmt_metric(key, m[key]))
-    console.print(table)
-    console.print(
-        f"signals: {result.signals_total} qualified, {result.signals_dropped} dropped "
-        "(position limits / gaps / sizing)"
-    )
 
-    # per-strategy breakdown
+    # per-strategy breakdown (used by both the table and the JSON envelope)
     by_strat: dict = {}
     for t in result.trades:
         by_strat.setdefault(t.strategy, []).append(t)
-    if by_strat:
-        st = Table(title="Per-strategy")
-        for col in ("strategy", "trades", "win rate", "avg R", "net pnl"):
-            st.add_column(col, justify="right")
-        for name, ts_ in sorted(by_strat.items()):
-            wins = sum(1 for t in ts_ if t.pnl > 0)
-            st.add_row(
-                name, str(len(ts_)), f"{wins / len(ts_) * 100:,.1f}%",
-                f"{sum(t.r_multiple for t in ts_) / len(ts_):+.2f}",
-                f"{sum(t.pnl for t in ts_):,.2f}",
-            )
-        console.print(st)
+    per_strategy = {}
+    for name, ts_ in sorted(by_strat.items()):
+        wins = sum(1 for t in ts_ if t.pnl > 0)
+        per_strategy[name] = {
+            "trades": len(ts_),
+            "win_rate": round(wins / len(ts_), 4),
+            "avg_r": round(sum(t.r_multiple for t in ts_) / len(ts_), 4),
+            "net_pnl": round(sum(t.pnl for t in ts_), 2),
+        }
 
-    if getattr(args, "detailed", False):
+    if not json_mode:
+        table = Table(title=f"Backtest - {len(data)} symbols, {cfg.scan.timeframe}, "
+                            f"{', '.join(s.name for s in strategies)}")
+        table.add_column("metric")
+        table.add_column("value", justify="right")
+        order = [
+            "initial_equity", "final_equity", "total_return", "cagr", "sharpe", "sortino",
+            "max_drawdown", "calmar", "volatility_ann", "trades", "win_rate", "profit_factor",
+            "avg_r", "best_r", "worst_r", "avg_bars_held", "total_fees",
+        ]
+        for key in order:
+            if key in m:
+                table.add_row(key, _fmt_metric(key, m[key]))
+        console.print(table)
+        console.print(
+            f"signals: {result.signals_total} qualified, {result.signals_dropped} dropped "
+            "(position limits / gaps / sizing)"
+        )
+        if per_strategy:
+            st = Table(title="Per-strategy")
+            for col in ("strategy", "trades", "win rate", "avg R", "net pnl"):
+                st.add_column(col, justify="right")
+            for name, ps in per_strategy.items():
+                st.add_row(name, str(ps["trades"]), f"{ps['win_rate'] * 100:,.1f}%",
+                           f"{ps['avg_r']:+.2f}", f"{ps['net_pnl']:,.2f}")
+            console.print(st)
+
+    if getattr(args, "detailed", False) and not json_mode:
         generate_detailed_reports(result, console)
 
     # Route every artifact to its consumer tier and seal the run.
@@ -327,6 +445,29 @@ def cmd_backtest(cfg: EngineConfig, args) -> int:
         ledger_path=workspace.machine("ledger.jsonl"),
     )
     arts = manifest["artifacts"]
+
+    if json_mode:
+        payload = {
+            "schema": "breakq.agent/1",
+            "command": "backtest",
+            "verdict": "OK",
+            "passed": True,
+            "exit_code": 0,
+            "workspace": str(workspace.root),
+            "feedback": {
+                "metrics": m,
+                "signals": {"qualified": result.signals_total,
+                            "dropped": result.signals_dropped},
+                "per_strategy": per_strategy,
+                "symbols": list(data.keys()),
+                "timeframe": cfg.scan.timeframe,
+                "strategies": [s.name for s in strategies],
+            },
+            "artifacts": arts,
+        }
+        _write_envelope(payload)
+        return 0
+
     console.print(f"\n[bold]run workspace[/bold] -> {workspace.root}")
     console.print(f"  [cyan]machine[/cyan] (ML)  {', '.join(arts['machine'].values()) or '-'}")
     console.print(f"  [cyan]agent[/cyan]   (LLM) {arts['agent'].get('summary', '-')}")
@@ -377,6 +518,8 @@ def cmd_qsim(cfg: EngineConfig, args) -> int:
 
     data, provider = _fetch_universe(cfg, args)
     if not data:
+        if getattr(args, "json", False):
+            return _emit_json_error("qsim", "no data available for any symbol")
         console.print("[red]no data available for any symbol[/red]")
         return 1
 
@@ -389,14 +532,10 @@ def cmd_qsim(cfg: EngineConfig, args) -> int:
     )
     report = matrix.run(progress=lambda stage: console.print(f"  [dim]- {stage}[/dim]"))
 
-    render_console(report, console)
-    out = write_workspace(report, cfg.paths.runs_dir)
-    arts = out["artifacts"]
-    console.print(f"\n[bold]qsim workspace[/bold] -> {out['root']}")
-    console.print(f"  [cyan]machine[/cyan] {arts['machine']['qsim']}")
-    console.print(f"  [cyan]agent[/cyan]   {arts['agent']['summary']}")
-    console.print(f"  [cyan]human[/cyan]   {arts['human']['report']}")
-    return 1 if report.fragile else 0
+    rc = 1 if report.fragile else 0
+    return _finish_protocol("qsim", report, rc, cfg, args,
+                            render_console=render_console,
+                            write_workspace=write_workspace, label="qsim")
 
 
 def _run_backtest(cfg: EngineConfig, args):
@@ -435,6 +574,8 @@ def cmd_fitness(cfg: EngineConfig, args) -> int:
     console.print("[dim]Running candidate backtest for fitness evaluation...[/dim]")
     result, data, provider = _run_backtest(cfg, args)
     if result is None:
+        if getattr(args, "json", False):
+            return _emit_json_error("fitness", "no data available for any symbol")
         console.print("[red]no data available for any symbol[/red]")
         return 1
 
@@ -461,14 +602,10 @@ def cmd_fitness(cfg: EngineConfig, args) -> int:
         },
     )
 
-    render_console(report, console)
-    out = write_workspace(report, cfg.paths.runs_dir)
-    arts = out["artifacts"]
-    console.print(f"\n[bold]mofp workspace[/bold] -> {out['root']}")
-    console.print(f"  [cyan]machine[/cyan] {arts['machine']['mofp']}")
-    console.print(f"  [cyan]agent[/cyan]   {arts['agent']['summary']}")
-    console.print(f"  [cyan]human[/cyan]   {arts['human']['report']}")
-    return 1 if (report.non_viable or report.rejected) else 0
+    rc = 1 if (report.non_viable or report.rejected) else 0
+    return _finish_protocol("fitness", report, rc, cfg, args,
+                            render_console=render_console,
+                            write_workspace=write_workspace, label="mofp")
 
 
 def cmd_wfocv(cfg: EngineConfig, args) -> int:
@@ -510,6 +647,8 @@ def cmd_wfocv(cfg: EngineConfig, args) -> int:
 
     data, provider = _fetch_universe(cfg, args)
     if not data:
+        if getattr(args, "json", False):
+            return _emit_json_error("wfocv", "no data available for any symbol")
         console.print("[red]no data available for any symbol[/red]")
         return 1
 
@@ -522,14 +661,11 @@ def cmd_wfocv(cfg: EngineConfig, args) -> int:
     )
     report = protocol.run(progress=lambda stage: console.print(f"  [dim]- {stage}[/dim]"))
 
-    render_console(report, console)
-    out = write_workspace(report, cfg.paths.runs_dir)
-    arts = out["artifacts"]
-    console.print(f"\n[bold]wfocv workspace[/bold] -> {out['root']}")
-    console.print(f"  [cyan]machine[/cyan] {arts['machine']['wfocv']}")
-    console.print(f"  [cyan]agent[/cyan]   {arts['agent']['summary']}")
-    console.print(f"  [cyan]human[/cyan]   {arts['human']['report']} | {arts['human']['tearsheet']}")
-    return 0 if report.deployable else 1
+    rc = 0 if report.deployable else 1
+    return _finish_protocol("wfocv", report, rc, cfg, args,
+                            render_console=render_console,
+                            write_workspace=write_workspace, label="wfocv",
+                            human_extra_key="tearsheet")
 
 
 _ROBUSTNESS_PROTOCOLS = ("qsim", "mofp", "wfocv")
@@ -594,6 +730,8 @@ def cmd_robustness(cfg: EngineConfig, args) -> int:
 
     data, provider = _fetch_universe(cfg, args)
     if not data:
+        if getattr(args, "json", False):
+            return _emit_json_error("robustness", "no data available for any symbol")
         console.print("[red]no data available for any symbol[/red]")
         return 1
 
@@ -606,14 +744,10 @@ def cmd_robustness(cfg: EngineConfig, args) -> int:
     )
     report = framework.run(progress=lambda stage: console.print(f"  [dim]- {stage}[/dim]"))
 
-    render_console(report, console)
-    out = write_workspace(report, cfg.paths.runs_dir)
-    arts = out["artifacts"]
-    console.print(f"\n[bold]robustness workspace[/bold] -> {out['root']}")
-    console.print(f"  [cyan]machine[/cyan] {arts['machine']['robustness']}")
-    console.print(f"  [cyan]agent[/cyan]   {arts['agent']['summary']}")
-    console.print(f"  [cyan]human[/cyan]   {arts['human']['report']}")
-    return 0 if report.deployable else 1
+    rc = 0 if report.deployable else 1
+    return _finish_protocol("robustness", report, rc, cfg, args,
+                            render_console=render_console,
+                            write_workspace=write_workspace, label="robustness")
 
 
 def cmd_news(cfg: EngineConfig, args) -> int:
@@ -668,6 +802,13 @@ def _add_common(p: argparse.ArgumentParser) -> None:
     p.add_argument("--min-score", type=float, dest="min_score")
     p.add_argument("--no-fundamentals", action="store_true", dest="no_fundamentals",
                    help="disable the fundamental/news filter for this run")
+    p.add_argument("--set", action="append", metavar="KEY=VALUE", dest="set",
+                   help="override a config value by dotted path, e.g. "
+                        "--set strategies.breakout.lookback=30 "
+                        "--set risk.stop_atr_mult=1.5 (repeatable)")
+    p.add_argument("--json", action="store_true", dest="json",
+                   help="emit a machine-readable JSON verdict to stdout "
+                        "(decorative output goes to stderr); for agent/CI use")
     p.add_argument("-v", "--verbose", action="store_true")
 
 
@@ -758,16 +899,33 @@ def main(argv: list[str] | None = None) -> int:
     _add_common(p_news)
 
     args = parser.parse_args(argv)
+
+    # In --json mode keep stdout a clean JSON channel: route every decorative
+    # print and log record to stderr by swapping the module console.
+    global console
+    json_mode = getattr(args, "json", False)
+    if json_mode:
+        console = Console(stderr=True)
     _setup_logging(args.verbose)
-    console.print(f"[dim]{BANNER}[/dim]")
+    if not json_mode:
+        console.print(f"[dim]{BANNER}[/dim]")
 
     cfg = load_config(args.config)
     _apply_overrides(cfg, args)
+    _apply_set_overrides(cfg, args)
 
     handlers = {"scan": cmd_scan, "run": cmd_run, "paper": cmd_paper,
                 "backtest": cmd_backtest, "qsim": cmd_qsim, "fitness": cmd_fitness,
                 "wfocv": cmd_wfocv, "robustness": cmd_robustness, "news": cmd_news}
-    return handlers[args.cmd](cfg, args)
+    try:
+        return handlers[args.cmd](cfg, args)
+    except Exception as exc:  # noqa: BLE001
+        # In agent mode any failure (e.g. an invalid tuned param) must still come
+        # back as a structured envelope, never a raw traceback on stderr.
+        if json_mode:
+            log.exception("command %s failed", args.cmd)
+            return _emit_json_error(args.cmd, f"{type(exc).__name__}: {exc}")
+        raise
 
 
 if __name__ == "__main__":

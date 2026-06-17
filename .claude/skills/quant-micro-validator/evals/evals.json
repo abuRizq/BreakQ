@@ -1,0 +1,40 @@
+{
+  "skill_name": "quant-micro-validator",
+  "evals": [
+    {
+      "id": 1,
+      "prompt": "Quickly validate the breakout strategy with vol_z_min set to 1.5 on the production config — is it robust, and if not, why?",
+      "expected_output": "A JSON verdict (schema quant-micro-validator/1) folding QSIM + MOFP into PASS/WARN/REJECT, with a 'failures' list of specific reasons and a 'suggestions' list of directional parameter moves.",
+      "files": [],
+      "assertions": [
+        {"text": "stdout is a single valid JSON object", "type": "programmatic"},
+        {"text": "verdict is one of PASS, WARN, REJECT", "type": "programmatic"},
+        {"text": "qsim and mofp sub-objects are present, each with a verdict", "type": "programmatic"},
+        {"text": "when verdict != PASS, failures is a non-empty list of human-readable reasons", "type": "programmatic"},
+        {"text": "suggestions are derived from the failures (non-empty whenever failures name a known signature)", "type": "programmatic"},
+        {"text": "recommended_action is one of promote / promote_with_caution / reject and is consistent with verdict", "type": "programmatic"}
+      ]
+    },
+    {
+      "id": 2,
+      "prompt": "Run the fast QSIM+MOFP gate on a tight-entry candidate (vol_z_min=2.0) offline and tell me the specific reason it would be rejected.",
+      "expected_output": "A REJECT (or WARN) verdict whose failures cite a concrete cause such as a too-small trade count (QSIM significance) or a MOFP kill-switch, with matching suggestions (e.g. loosen entries).",
+      "files": [],
+      "assertions": [
+        {"text": "failures reference at least one named engine or kill-switch", "type": "programmatic"},
+        {"text": "if a 'too few trades' failure is present, suggestions mention loosening entries / lowering vol_z_min, adx_min or min_score", "type": "programmatic"},
+        {"text": "exit code is 1 on REJECT, 0 otherwise", "type": "programmatic"}
+      ]
+    },
+    {
+      "id": 3,
+      "prompt": "Compare a candidate config against the production baseline using the trade-off veto so I can catch a Goodhart-style degradation.",
+      "expected_output": "A verdict that incorporates the MOFP baseline penalty; if a pillar degraded vs baseline the failures/suggestions call it out.",
+      "files": [],
+      "assertions": [
+        {"text": "the fitness sub-run was invoked with the baseline (penalty considered)", "type": "programmatic"},
+        {"text": "stdout remains valid JSON even when one sub-command errors (graceful ERROR handling)", "type": "programmatic"}
+      ]
+    }
+  ]
+}

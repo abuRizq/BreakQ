@@ -1,0 +1,30 @@
+{
+  "skill_name": "quant-robustness-judge",
+  "evals": [
+    {
+      "id": 1,
+      "prompt": "Certify these final tuned breakout parameters (lookback=30, stop_atr_mult=1.5) with the full Robustness Framework and give me the path to the certification tearsheet.",
+      "expected_output": "A JSON object (schema quant-robustness-judge/1) with the folded verdict, robustness_index, per-protocol gates, and a 'tearsheet' path to the written machine/robustness.json.",
+      "files": [],
+      "assertions": [
+        {"text": "stdout is a single valid JSON object", "type": "programmatic"},
+        {"text": "verdict is one of CERTIFIED, ROBUST, CONDITIONAL, FRAGILE, NON_VIABLE, INCONCLUSIVE", "type": "programmatic"},
+        {"text": "deployable is true iff verdict in {CERTIFIED, ROBUST, CONDITIONAL}", "type": "programmatic"},
+        {"text": "certified is true iff verdict == CERTIFIED", "type": "programmatic"},
+        {"text": "tearsheet points at an existing machine/robustness.json under the workspace", "type": "programmatic"},
+        {"text": "gates lists one entry per protocol run with a native_verdict and gate mapping", "type": "programmatic"}
+      ]
+    },
+    {
+      "id": 2,
+      "prompt": "Run the final robustness certification offline with the reduced budget as a smoke test.",
+      "expected_output": "A complete folded verdict produced via the synthetic provider with --quick; exit code 0 when deployable, 1 otherwise.",
+      "files": [],
+      "assertions": [
+        {"text": "the run completes and emits a verdict (not ERROR) on synthetic data", "type": "programmatic"},
+        {"text": "exit code matches deployable (0 when deployable else 1)", "type": "programmatic"},
+        {"text": "a MOFP kill-switch, if tripped, forces verdict NON_VIABLE regardless of the other gates", "type": "programmatic"}
+      ]
+    }
+  ]
+}

@@ -472,3 +472,72 @@ def _apply(dc, data: dict, path: str) -> None:
             setattr(dc, key, tuple(value))
         else:
             setattr(dc, key, value)
+
+
+def _coerce_scalar(raw: str, current):
+    """Coerce a string (e.g. a CLI override value) to the type of *current*.
+
+    When ``current`` is None / a str (e.g. a brand-new strategy param) the type is
+    inferred (bool -> int -> float -> str).  Tuples/lists parse a comma list.
+    Raises ``ValueError`` on an unparseable boolean.
+    """
+    low = raw.strip().lower()
+    if isinstance(current, bool):
+        if low in ("true", "1", "yes", "on"):
+            return True
+        if low in ("false", "0", "no", "off"):
+            return False
+        raise ValueError(f"cannot parse boolean from {raw!r}")
+    if isinstance(current, int) and not isinstance(current, bool):
+        return int(raw)
+    if isinstance(current, float):
+        return float(raw)
+    if isinstance(current, (tuple, list)):
+        vals = [_coerce_scalar(x, None) for x in raw.split(",") if x.strip()]
+        return type(current)(vals)
+    # current is None or a string -> infer
+    if low in ("true", "false"):
+        return low == "true"
+    try:
+        return int(raw)
+    except ValueError:
+        pass
+    try:
+        return float(raw)
+    except ValueError:
+        pass
+    return raw
+
+
+def set_path(dc, dotted: str, raw: str) -> None:
+    """Apply one ``a.b.c=raw`` override onto a config object *in place*.
+
+    Walks dataclass attributes and the ``strategies`` / ``score_weights`` dicts,
+    coercing *raw* to the existing value's type (see :func:`_coerce_scalar`).  A
+    missing strategy-param key is *created* (so the strategy constructor sees it
+    and validates loudly); an unknown dataclass field raises ``KeyError``.  This is
+    the single dotted-path setter shared by any caller that needs to override a
+    typed config value from a string (e.g. the CLI's ``--set``).
+    """
+    parts = [p for p in dotted.split(".") if p]
+    if not parts:
+        raise KeyError(f"empty config key {dotted!r}")
+    obj = dc
+    for part in parts[:-1]:
+        if dataclasses.is_dataclass(obj):
+            if not hasattr(obj, part):
+                raise KeyError(f"unknown config section {part!r} in {dotted!r}")
+            obj = getattr(obj, part)
+        elif isinstance(obj, dict):
+            obj = obj.setdefault(part, {})
+        else:
+            raise KeyError(f"cannot descend into {part!r} of {dotted!r}")
+    leaf = parts[-1]
+    if dataclasses.is_dataclass(obj):
+        if not hasattr(obj, leaf):
+            raise KeyError(f"unknown config field {dotted!r}")
+        setattr(obj, leaf, _coerce_scalar(raw, getattr(obj, leaf)))
+    elif isinstance(obj, dict):
+        obj[leaf] = _coerce_scalar(raw, obj.get(leaf))
+    else:
+        raise KeyError(f"cannot set {dotted!r}")

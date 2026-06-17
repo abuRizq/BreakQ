@@ -1,0 +1,39 @@
+{
+  "skill_name": "quant-wfo-explorer",
+  "evals": [
+    {
+      "id": 1,
+      "prompt": "Search the breakout strategy's lookback over 20, 30 and 40 on the production config and tell me which value has the best out-of-sample walk-forward performance.",
+      "expected_output": "A ranked JSON object (schema quant-wfo-explorer/1) with one cell per lookback value, each carrying mean_is / mean_oos / wfe, sorted best-OOS-first, and a 'best' pointing at the top valid cell.",
+      "files": [],
+      "assertions": [
+        {"text": "stdout is a single valid JSON object", "type": "programmatic"},
+        {"text": "top-level schema == 'quant-wfo-explorer/1'", "type": "programmatic"},
+        {"text": "ranked is a non-empty array with one cell per grid value", "type": "programmatic"},
+        {"text": "ranked is ordered by mean_oos descending with error/no-fold cells last", "type": "programmatic"},
+        {"text": "best is the top-ranked cell with usable OOS folds, or null if none", "type": "programmatic"}
+      ]
+    },
+    {
+      "id": 2,
+      "prompt": "Do a quick offline sweep of the breakout vol_z_min over 0.8 and 1.5 and show me the IS/OOS metrics for each.",
+      "expected_output": "A ranked JSON object with exactly 2 cells (vol_z_min 0.8 and 1.5), each with its walk-forward verdict and IS/OOS metrics; runs on the synthetic provider without network.",
+      "files": [],
+      "assertions": [
+        {"text": "n_cells == 2", "type": "programmatic"},
+        {"text": "each ranked cell exposes mean_is, mean_oos, wfe, oos_positive_fraction keys", "type": "programmatic"},
+        {"text": "each cell records the params it was run with", "type": "programmatic"}
+      ]
+    },
+    {
+      "id": 3,
+      "prompt": "I gave the explorer no grid axes — what happens?",
+      "expected_output": "A JSON error explaining that no --grid axes were given (exit code 2), rather than a crash.",
+      "files": [],
+      "assertions": [
+        {"text": "stdout is valid JSON containing an 'error' field about missing --grid", "type": "programmatic"},
+        {"text": "process exits non-zero", "type": "programmatic"}
+      ]
+    }
+  ]
+}
