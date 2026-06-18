@@ -1,0 +1,76 @@
+# BreakQ backtest configuration — Mean-Reversion strategy.
+#
+# Usage:
+#   breakq backtest --config config/backtest-meanreversion.yaml
+#   breakq backtest --config config/backtest-meanreversion.yaml --provider synthetic --symbols ALPHA,BETA --bars 4000
+#
+# The companion philosophy to the validated breakout combo: where breakout
+# trades the *continuation* of a volatility expansion, mean reversion trades the
+# *snap-back* of a short-term dislocation toward a moving mean — a different,
+# diversifying edge that pays in the range-bound regimes breakout sits out.
+#
+# This is an OPT-IN research config: it is NOT the validated production combo.
+# Tune via --set / candidate YAMLs and certify with the robustness framework
+# (breakq qsim / fitness / wfocv / robustness) before trusting any result.
+
+risk:
+  stop_atr_mult: 2.0            # snap-backs are quicker than breakouts -> a tighter stop
+  target_r_multiples: [1.0, 2.0, 3.0]  # the mean is a near target; take profit faster
+  risk_per_trade: 0.01
+  max_position_pct: 0.20
+  max_open_positions: 5
+  min_score: 55.0
+  allow_short: true
+
+execution:
+  slippage_bps: 5.0
+  commission_bps: 10.0
+  tp1_fraction: 0.5
+  breakeven_after_tp1: true
+  trail_atr_mult: 2.5
+  exit_at_final_target: true
+
+scan:
+  provider: binance
+  symbols: [BTCUSDT, ETHUSDT, SOLUSDT, BNBUSDT, XRPUSDT, ADAUSDT, DOGEUSDT, AVAXUSDT, LINKUSDT, DOTUSDT]
+  timeframe: 4h
+  lookback_bars: 420
+
+backtest:
+  initial_equity: 100000.0
+  bars: 3000
+  warmup_bars: 210
+
+# Mean-Reversion strategy.  Breakout is disabled here so the reversion edge is
+# measured standalone; enable both to run them as a diversified portfolio.
+#   * lookback 20 / bb_k 2.0  : the Bollinger basis (SMA + 2 std bands).
+#   * rsi_oversold/overbought : momentum-exhaustion confirmation of the pierce.
+#   * adx_max 30              : only revert in non-trending regimes; a strong
+#                              trend (ADX > 30) is a falling knife, not a dip.
+#   * use_trend_filter true   : buy dips only above EMA-200 / sell rips below it
+#                              (reversion *within* the larger trend).
+#   * max_stretch_atr 4.0     : reject dislocations > 4 ATRs beyond the band as
+#                              likely regime breaks rather than noise to fade.
+strategies:
+  breakout:
+    enabled: false
+  mean_reversion:
+    enabled: true
+    lookback: 20
+    bb_k: 2.0
+    rsi_oversold: 35.0
+    rsi_overbought: 65.0
+    adx_max: 30.0
+    use_trend_filter: true
+    max_stretch_atr: 4.0
+
+# Reversion-tuned weighting: the regime (velocity = inverted ADX) and the volume
+# flush carry most of the signal; structure is the snap-back room to the mean.
+score_weights:
+  trend: 0.15
+  velocity: 0.25
+  volume: 0.20
+  quality: 0.15
+  structure: 0.25
+  rs: 0.00
+  news: 0.00

@@ -2,7 +2,7 @@ import numpy as np
 import pandas as pd
 
 from breakq.shared.config import RiskConfig
-from breakq.domain.signals import DonchianBreakout, build_signal, enrich
+from breakq.domain.signals import DonchianBreakout, MeanReversion, build_signal, enrich
 from breakq.domain.signals.scoring import composite, grade
 
 from conftest import make_breakout_df
@@ -31,6 +31,8 @@ def test_no_lookahead_for_all_strategies(breakout_df):
 
     for strat in (
         DonchianBreakout({"adx_min": 0, "vol_z_min": 0.0}),
+        MeanReversion({"adx_max": 1e9, "rsi_oversold": 100.0,
+                       "rsi_overbought": 0.0, "use_trend_filter": False}),
     ):
         l1, s1, _ = strat.compute(enrich(breakout_df))
         l2, s2, _ = strat.compute(enrich(df2))

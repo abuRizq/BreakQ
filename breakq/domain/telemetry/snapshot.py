@@ -66,6 +66,15 @@ def _extract_strategy_features(fdf: pd.DataFrame, i: int, strategy: str) -> dict
                 cols["channel_width_atr"] = round((bo_hi - bo_lo) / atr_v, 4)
         return cols
 
+    if strategy == "mean_reversion":
+        cols = {c: _safe(row.get(c)) for c in ("mr_upper", "mr_lower", "mr_mid")
+                if c in fdf.columns}
+        # Derived: signed stretch beyond the band in ATRs (the dislocation)
+        for c in ("mr_long_stretch", "mr_short_stretch"):
+            if c in fdf.columns:
+                cols[c] = _safe(row.get(c))
+        return cols or None
+
     return None
 
 
