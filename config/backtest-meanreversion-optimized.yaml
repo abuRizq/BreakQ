@@ -1,0 +1,117 @@
+# BreakQ backtest configuration — Mean-Reversion strategy, OPTIMIZED standalone.
+#
+#   breakq backtest --config config/backtest-meanreversion-optimized.yaml
+#
+# Produced by the closed-loop optimizer skills (2026-06-18):
+#   * quant-wfo-explorer  (SEARCH)  — walk-forward grid over the entry levers.
+#   * quant-micro-validator (FILTER) — QSIM (structural immunity) + MOFP (health)
+#     on every candidate, iterated against the specific failure pillar.
+#
+# This is a robustness-first refinement of the *standalone* mean-reversion edge
+# (config/backtest-meanreversion.yaml), NOT the aggressive regime bet in
+# config/backtest-meanreversion-tuned.yaml.  It stays QSIM IMMUNE on its own
+# evaluation window while lifting every health metric over the baseline.
+#
+# ---------------------------------------------------------------------------
+# WHAT THE SEARCH FOUND (the deductions behind each non-default knob)
+# ---------------------------------------------------------------------------
+# 1. DIRECTIONALITY = shorts-tilt.  A 2x2 walk-forward toggle of the rsi gates
+#    (quant-wfo-explorer) showed the out-of-sample edge is carried entirely by
+#    the SHORT (fade-the-rip) side:  mean_oos  shorts-only +0.98  >  both +0.12
+#    >  longs-only -1.65.  The long (buy-the-dip) leg is a net drag here, so it
+#    is disabled via rsi_oversold=1.0 (the `rsi <= 1` long gate never fires).
+# 2. QUALITY GATE = max_stretch_atr 1.5 (from 4.0/off).  The single strongest
+#    lever in micro-validation: rejecting knife-catches > 1.5 ATR beyond the
+#    band lifted MOFP capital-protection ~65 -> 69 and QSIM 0.76 -> 0.79 at no
+#    cost to frequency.  (max_stretch >= 2.5 was non-binding on this universe.)
+# 3. REGIME = adx_max 28 (from 30) — a mild tightening of the non-trending gate.
+# 4. FREQUENCY = bb_k 1.9 (from 2.0) — a slight band tightening that nudged QSIM
+#    to 0.84 and operational-health to 89 (best on every axis) without DD cost.
+# 5. SIZING.  risk_per_trade above ~0.012 is INERT (the max_position_pct cap
+#    binds first) and max_open_positions above ~8 is INERT (a 10-symbol universe
+#    rarely fields more concurrent shorts).  The only live return dial is
+#    max_position_pct: raising it slides growth<->capital-protection ~1:1 with
+#    total MOFP fitness essentially flat (a pure risk-appetite choice).  0.25 is
+#    the balanced knee; drop to 0.20 for the conservative variant (see below).
+#
+# ---------------------------------------------------------------------------
+# VALIDATED RESULT (standalone, bars=3000 / ~recent 1.4yr / 10 majors, 4h)
+# ---------------------------------------------------------------------------
+#   CAGR 15.0% | Sharpe 1.51 | MaxDD -7.4% | Calmar 2.04 | 54 trades
+#   win 70% | PF 2.17 | avg-R 0.33      ->  QSIM IMMUNE 0.842 / MOFP HEALTHY 72.8 (B)
+#
+#   vs the untuned both-sided standalone baseline:
+#   ~Sharpe 1.3 | MaxDD ~-8% | win 65% | PF ~1.8 ->  QSIM IMMUNE 0.739 / MOFP 66 (B)
+#   => win 65->70%, PF 1.8->2.17, Sharpe 1.3->1.51, QSIM 0.74->0.84, MOFP 66->73.
+#
+#   CONSERVATIVE variant (same edge, lower risk appetite): set
+#   risk.max_position_pct: 0.20  ->  CAGR 12.0% | MaxDD -5.9% | Calmar 2.01 |
+#   PF 2.19 | QSIM 0.842 / MOFP 72.7.  Identical trades/win/avg-R; size only.
+#
+# ---------------------------------------------------------------------------
+# >>> ROBUSTNESS CAVEAT — read before trusting any OOS <<<
+# ---------------------------------------------------------------------------
+# Like every standalone MR config, the full-history walk-forward (wfocv, which
+# spans the 2021 bull) grades this OVERFIT with a NON-POSITIVE in-sample Sharpe:
+# fading rips is a liability in a strong structural uptrend, so no single set of
+# MR params is "fit in-sample" across both the bull and the later range regimes.
+# That is a STRUCTURAL property of a directional snap-back overlay, not a tuning
+# gap.  This config is QSIM IMMUNE on the *recent* window only.  The genuinely
+# regime-robust home for this short leg is the diversified PORTFOLIO
+# (config/backtest-portfolio.yaml: breakout continuation + this MR snap-back),
+# where the inverse edges produce a dense, certified-robust book.  Treat this
+# file as the best-tuned *standalone* MR; certify with `breakq robustness`
+# before relying on it outside a regime-aware framework.
+
+risk:
+  stop_atr_mult: 2.0            # snap-backs are quick -> a moderate stop
+  target_r_multiples: [1.0, 2.0, 3.0]  # the mean is a near target; bank fast, let the tail run
+  risk_per_trade: 0.015         # note: capped by max_position_pct below for most fills
+  max_position_pct: 0.25        # the balanced return knee; 0.20 = conservative variant
+  max_open_positions: 8         # >8 is inert on a 10-symbol universe
+  min_score: 55.0
+  allow_short: true             # the short leg carries the edge
+
+execution:
+  slippage_bps: 5.0
+  commission_bps: 10.0
+  tp1_fraction: 0.5
+  breakeven_after_tp1: true
+  trail_atr_mult: 2.5
+  exit_at_final_target: true
+
+scan:
+  provider: binance
+  symbols: [BTCUSDT, ETHUSDT, SOLUSDT, BNBUSDT, XRPUSDT, ADAUSDT, DOGEUSDT, AVAXUSDT, LINKUSDT, DOTUSDT]
+  timeframe: 4h
+  lookback_bars: 420
+
+backtest:
+  initial_equity: 100000.0
+  bars: 3000
+  warmup_bars: 210
+
+# Mean-Reversion only (breakout disabled to measure the reversion edge standalone).
+strategies:
+  breakout:
+    enabled: false
+  mean_reversion:
+    enabled: true
+    lookback: 20
+    bb_k: 1.9                  # slight band tighten -> a touch more frequency/quality
+    rsi_oversold: 1.0          # longs disabled (gate never fires) — shorts carry the OOS edge
+    rsi_overbought: 65.0
+    adx_max: 28.0              # tightened non-trending regime gate
+    use_trend_filter: true     # fade rips only below EMA-200 (within the larger downtrend)
+    max_stretch_atr: 1.5       # THE key quality lever: reject knife-catches > 1.5 ATR beyond the band
+
+# Reversion-tuned weighting: the regime (velocity = inverted ADX) and the volume
+# flush carry most of the signal; structure is the snap-back room to the mean.
+score_weights:
+  trend: 0.15
+  velocity: 0.25
+  volume: 0.20
+  quality: 0.15
+  structure: 0.25
+  rs: 0.00
+  news: 0.00

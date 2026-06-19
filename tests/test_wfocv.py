@@ -161,10 +161,28 @@ def test_dsr_deflates_below_psr_under_many_trials():
     rng = np.random.default_rng(2)
     r = rng.normal(0.0008, 0.01, 3000)
     psr = probabilistic_sharpe(r)
-    trial_sharpes = rng.normal(per_bar_sharpe(r), 0.02, 20)  # dispersed trials
-    dsr, sr0 = deflated_sharpe(r, trial_sharpes, n_trials=50)
+    dsr, sr0 = deflated_sharpe(r, n_trials=50)
     assert sr0 > 0                 # the multiple-testing benchmark is positive
     assert dsr <= psr + 1e-9       # deflation never increases confidence
+    # more searched configurations => a higher benchmark => a lower (never higher) DSR
+    dsr_more, sr0_more = deflated_sharpe(r, n_trials=500)
+    assert sr0_more >= sr0
+    assert dsr_more <= dsr + 1e-9
+
+
+def test_dsr_variance_basis_is_stable_not_fold_dispersion():
+    # The DSR benchmark must come from the analytic Sharpe-estimator std, which is
+    # independent of how many folds happen to be chopped out of the SAME series.
+    # (The old implementation fed cross-fold Sharpe dispersion into the benchmark,
+    # so the verdict swung with the fold count / fetch window.)
+    from breakq.application.wfocv.stats import sharpe_estimator_std, expected_max_sharpe
+    rng = np.random.default_rng(5)
+    r = rng.normal(0.0006, 0.012, 4000)
+    std = sharpe_estimator_std(r)
+    assert std > 0
+    # benchmark depends only on (std, n_trials), not on any fold partition
+    _, sr0_a = deflated_sharpe(r, n_trials=20)
+    assert abs(sr0_a - expected_max_sharpe(std, 20)) < 1e-12
 
 
 def test_path_metrics_on_known_series():
@@ -251,6 +269,17 @@ def test_walkforward_adapts_short_history():
     assert rep.metrics.get("adapted") is True
 
 
+def test_walkforward_fail_when_unprofitable_in_and_out_of_sample():
+    cfg = _cfg()
+    # Losing money BOTH in- and out-of-sample must FAIL on the OOS-collapse floor.
+    # Previously the `mean_is <= 0` branch was tested first and short-circuited to
+    # a lenient WARN, masking the collapse — a strategy with no edge anywhere
+    # could escape with only a warning.
+    h = FakeHarness(cfg, ["A", "B", "C"], mu=-0.0008, n_total=6000)
+    rep = OverlappingWalkForward(cfg.wfocv.walkforward).run(h)
+    assert rep.verdict == FAIL
+
+
 # ─────────────────── purged-CV / bias audit logic ──────────────────
 def test_purged_cv_pass_on_significant_edge():
     cfg = _cfg()
@@ -266,6 +295,27 @@ def test_purged_cv_fail_without_edge():
     h = FakeHarness(cfg, ["A", "B", "C"], mu=-0.0006, n_total=6000)
     rep = PurgedCVBiasAudit(cfg.wfocv.purged_cv).run(h)
     assert rep.verdict == FAIL
+
+
+def test_dsr_trials_decoupled_from_fold_count():
+    # The DSR multiple-testing trial count must reflect search breadth, NOT the CV
+    # fold count: it must be stable across n_folds (and therefore across the
+    # --quick budget, which used to shrink n_folds and silently change the verdict).
+    from breakq.application.wfocv.purged_cv import DSR_DEFAULT_TRIALS
+
+    cfg = _cfg()
+    cfg.wfocv.purged_cv.n_trials = 0  # auto -> stable default, independent of folds
+    h = FakeHarness(cfg, ["A", "B", "C"], mu=0.0009, n_total=6000)
+    cfg.wfocv.purged_cv.n_folds = 4
+    rep4 = PurgedCVBiasAudit(cfg.wfocv.purged_cv).run(h)
+    cfg.wfocv.purged_cv.n_folds = 8
+    rep8 = PurgedCVBiasAudit(cfg.wfocv.purged_cv).run(h)
+    assert rep4.metrics["n_trials"] == DSR_DEFAULT_TRIALS
+    assert rep8.metrics["n_trials"] == DSR_DEFAULT_TRIALS
+    # an explicit positive n_trials still overrides the default
+    cfg.wfocv.purged_cv.n_trials = 50
+    rep = PurgedCVBiasAudit(cfg.wfocv.purged_cv).run(h)
+    assert rep.metrics["n_trials"] == 50
 
 
 # ────────────────────────── CPCV logic ─────────────────────────────

@@ -92,33 +92,69 @@ def probabilistic_sharpe(returns: np.ndarray, sr_benchmark: float = 0.0,
     return norm_cdf(z)
 
 
-def expected_max_sharpe(trial_sharpes: np.ndarray, n_trials: int) -> float:
-    """Expected maximum per-bar Sharpe under ``n_trials`` independent null trials.
+def sharpe_estimator_std(returns: np.ndarray, sr_hat: float | None = None) -> float:
+    """Sampling standard deviation of the per-bar Sharpe *estimator* (Lo 2002):
 
-    ``E[max] ≈ √V · [(1-γ)·Φ⁻¹(1 - 1/N) + γ·Φ⁻¹(1 - 1/(N·e))]`` where V is the
-    cross-trial variance of the Sharpe estimates and γ is Euler-Mascheroni.
-    This is the benchmark the Deflated Sharpe Ratio must clear.
+        SE(SR_hat) ≈ √[ (1 - γ3·SR + ((γ4 - 1)/4)·SR²) / (n - 1) ]
+
+    i.e. the square root of the PSR denominator over (n-1).  This is the stable,
+    canonical dispersion of the Sharpe estimate and the correct basis for the
+    Deflated Sharpe Ratio's expected-maximum benchmark.
+
+    It deliberately does **not** use the cross-fold Sharpe dispersion.  That
+    quantity is dominated by *regime heterogeneity* — which the walk-forward and
+    CPCV engines already audit directly — is estimated from only a handful of
+    folds, and made the DSR lurch with the fetch window and fold count (a strategy
+    with a steady positive edge but regime-varying Sharpe was over-deflated and
+    failed for the wrong reason).  Folding regime variance into the DSR
+    double-counts path risk and destabilises the multiple-testing haircut, which
+    should measure selection bias alone.
     """
-    s = np.asarray(trial_sharpes, dtype=float)
-    s = s[np.isfinite(s)]
+    r = np.asarray(returns, dtype=float)
+    r = r[np.isfinite(r)]
+    n = len(r)
+    if n < 3:
+        return 0.0
+    sr = per_bar_sharpe(r) if sr_hat is None else float(sr_hat)
+    skew = float(_skew(r))
+    kurt = float(_kurtosis(r))  # non-excess (normal == 3)
+    denom = 1.0 - skew * sr + ((kurt - 1.0) / 4.0) * sr * sr
+    if denom <= 0:
+        denom = 1.0
+    return math.sqrt(denom / (n - 1))
+
+
+def expected_max_sharpe(sr_std: float, n_trials: int) -> float:
+    """Expected maximum per-bar Sharpe under ``n_trials`` independent null trials
+    whose Sharpe estimates have sampling dispersion ``sr_std``:
+
+        ``E[max] ≈ sr_std · [(1-γ)·Φ⁻¹(1 - 1/N) + γ·Φ⁻¹(1 - 1/(N·e))]``
+
+    where γ is Euler-Mascheroni.  This is the benchmark the Deflated Sharpe Ratio
+    must clear.
+    """
+    s = float(sr_std)
     n = max(2, int(n_trials))
-    var = float(s.var(ddof=1)) if len(s) >= 2 else 0.0
-    if var <= 0:
+    if not np.isfinite(s) or s <= 0:
         return 0.0
     g = _EULER_MASCHERONI
     term = (1.0 - g) * norm_ppf(1.0 - 1.0 / n) + g * norm_ppf(1.0 - 1.0 / (n * math.e))
-    return math.sqrt(var) * term
+    return s * term
 
 
-def deflated_sharpe(returns: np.ndarray, trial_sharpes: np.ndarray, n_trials: int,
-                    sr_hat: float | None = None) -> tuple[float, float]:
+def deflated_sharpe(returns: np.ndarray, n_trials: int, sr_hat: float | None = None,
+                    sr_std: float | None = None) -> tuple[float, float]:
     """Deflated Sharpe Ratio and the SR0 benchmark it was measured against.
 
     Returns ``(dsr, sr0)`` where ``dsr = PSR(SR0)`` — the probability the strategy
-    beats the best Sharpe a lucky search over ``n_trials`` would be expected to
-    surface by chance.
+    beats the best Sharpe a lucky search over ``n_trials`` configurations would be
+    expected to surface by chance.  The dispersion of the Sharpe estimate defaults
+    to the stable analytic estimator std (:func:`sharpe_estimator_std`); pass an
+    explicit ``sr_std`` only if you have genuine multi-trial Sharpe samples.
     """
-    sr0 = expected_max_sharpe(trial_sharpes, n_trials)
+    if sr_std is None:
+        sr_std = sharpe_estimator_std(returns, sr_hat=sr_hat)
+    sr0 = expected_max_sharpe(sr_std, n_trials)
     dsr = probabilistic_sharpe(returns, sr_benchmark=sr0, sr_hat=sr_hat)
     return dsr, sr0
 

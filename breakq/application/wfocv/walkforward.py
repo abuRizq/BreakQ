@@ -94,15 +94,19 @@ class OverlappingWalkForward:
                 for f in usable if f["is_metric"] > 1e-6]
         mean_deg = float(np.mean(degs)) if degs else float("nan")
 
+        # The three OOS hard floors are ABSOLUTE requirements on the out-of-sample
+        # economics and must be checked first: a strategy that is unprofitable
+        # out-of-sample fails regardless of its in-sample edge.  Only once the OOS
+        # floors are cleared does a non-positive in-sample edge become the
+        # (ambiguous) "WFE is undefined" WARN — otherwise a strategy that loses
+        # money both in- AND out-of-sample would short-circuit to a lenient WARN
+        # because mean_is <= 0 was tested before the OOS-collapse FAIL.
+        wfe_note = f" (WFE {wfe:.2f})" if np.isfinite(wfe) else ""
         reasons: list = []
-        if mean_is <= 0:
-            verdict = WARN
-            reasons.append("in-sample edge is non-positive on average - nothing to walk forward "
-                           "(the config is not even fit in-sample)")
-        elif mean_oos < c.oos_sharpe_floor:
+        if mean_oos < c.oos_sharpe_floor:
             verdict = FAIL
             reasons.append(f"out-of-sample collapse: mean OOS {m} {mean_oos:.2f} "
-                           f"< floor {c.oos_sharpe_floor:.2f} (WFE {wfe:.2f})")
+                           f"< floor {c.oos_sharpe_floor:.2f}{wfe_note}")
         elif mean_oos_expectancy <= c.min_oos_expectancy:
             verdict = FAIL
             reasons.append(f"OOS expectancy non-positive: mean OOS avg-R {mean_oos_expectancy:+.3f} "
@@ -111,6 +115,11 @@ class OverlappingWalkForward:
             verdict = FAIL
             reasons.append(f"inconsistent across phases: only {positive_fraction*100:.0f}% of OOS "
                            f"folds net-positive (< {c.min_positive_fraction*100:.0f}% floor)")
+        elif mean_is <= 0:
+            verdict = WARN
+            reasons.append("OOS clears its floors but the in-sample edge is non-positive on "
+                           "average - walk-forward efficiency is undefined (the config is not "
+                           "even fit in-sample, so the OOS profit cannot be credited to it)")
         elif np.isfinite(wfe) and wfe < c.min_wfe:
             verdict = FAIL
             reasons.append(f"walk-forward efficiency {wfe:.2f} < floor {c.min_wfe:.2f}: "

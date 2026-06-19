@@ -275,7 +275,9 @@ wfocv:
     n_folds: 6
     embargo_frac: 0.01           # leakage gap trimmed at each fold seam
     purge_bars: 0                # extra bars per fold edge (0 => warmup-driven)
-    n_trials: 0                  # multiple-testing trials for the DSR (0 => use n_folds)
+    n_trials: 0                  # DSR multiple-testing trials = how many CONFIGS were searched
+                                 # (0 => stable default ~20, NOT n_folds; set to your real
+                                 # config-search count for a calibrated over-fit haircut)
     min_psr: 0.90                # Probabilistic Sharpe floor P[SR>0]
     min_dsr: 0.50                # Deflated Sharpe floor (multiple-testing-adjusted) => FAIL below
     min_positive_fraction: 0.55

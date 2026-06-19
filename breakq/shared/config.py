@@ -376,7 +376,10 @@ class WFOCVPurgedConfig:
     n_folds: int = 6                 # contiguous purged OOS folds across the timeline
     embargo_frac: float = 0.01       # embargo as a fraction of fold bars (leakage gap at the seam)
     purge_bars: int = 0              # extra bars trimmed at each fold edge (0 => warmup-driven)
-    n_trials: int = 0                # multiple-testing trial count for the DSR (0 => use n_folds)
+    n_trials: int = 0                # DSR multiple-testing trial count = how many strategy
+                                     # CONFIGS were searched (0 => stable DSR_DEFAULT_TRIALS, not
+                                     # n_folds: a CV fold count is not a search count). Set to your
+                                     # real config-search breadth for a calibrated over-fit haircut.
     min_psr: float = 0.90            # Probabilistic Sharpe floor P[SR>0]; below => not significant
     min_dsr: float = 0.50            # Deflated Sharpe floor (multiple-testing-adjusted) => FAIL below
     min_positive_fraction: float = 0.55  # >= this share of folds net-positive

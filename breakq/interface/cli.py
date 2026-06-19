@@ -638,9 +638,10 @@ def cmd_wfocv(cfg: EngineConfig, args) -> int:
                      cfg.backtest.bars, required, needed_months)
             cfg.backtest.bars = min(required, 12000)
 
-    # --quick: shrink the budget for a fast first pass.
+    # --quick: shrink the budget for a fast first pass.  Only the CPCV path budget
+    # is reduced — purged_cv.n_folds is left intact so the PSR/DSR bias audit (a
+    # statistical verdict) is reproducible regardless of the speed flag.
     if getattr(args, "quick", False):
-        cfg.wfocv.purged_cv.n_folds = min(cfg.wfocv.purged_cv.n_folds, 4)
         cfg.wfocv.cpcv.n_groups = min(cfg.wfocv.cpcv.n_groups, 8)
         cfg.wfocv.cpcv.target_paths = min(cfg.wfocv.cpcv.target_paths, 300)
         log.info("wfocv: --quick reduced the validation budget")
@@ -723,7 +724,9 @@ def cmd_robustness(cfg: EngineConfig, args) -> int:
         cfg.qsim.perturbation.grid_points = 2
         cfg.qsim.walkforward.n_splits = min(cfg.qsim.walkforward.n_splits, 4)
         cfg.qsim.significance.bootstrap = min(cfg.qsim.significance.bootstrap, 500)
-        cfg.wfocv.purged_cv.n_folds = min(cfg.wfocv.purged_cv.n_folds, 4)
+        # NB: leave wfocv.purged_cv.n_folds untouched — shrinking it perturbs the
+        # PSR/DSR bias audit (a statistical verdict must not depend on the speed
+        # flag); the CPCV path budget below is where the real speed-up comes from.
         cfg.wfocv.cpcv.n_groups = min(cfg.wfocv.cpcv.n_groups, 8)
         cfg.wfocv.cpcv.target_paths = min(cfg.wfocv.cpcv.target_paths, 300)
         log.info("robustness: --quick reduced the validation budget")
