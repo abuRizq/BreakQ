@@ -419,6 +419,13 @@ def cmd_backtest(cfg: EngineConfig, args) -> int:
         for key in order:
             if key in m:
                 table.add_row(key, _fmt_metric(key, m[key]))
+        # Auto-withdraw / profit harvesting summary (hard-cash deduction)
+        if m.get("auto_withdraw_enabled"):
+            table.add_row("", "")  # visual separator
+            table.add_row("auto_withdraw_base", f"{m['auto_withdraw_base_capital']:,.2f}")
+            table.add_row("total_withdrawn", f"{m['auto_withdraw_total_harvested']:,.2f}")
+            table.add_row("withdrawal_count", str(m['auto_withdraw_sweep_count']))
+            table.add_row("true_total_wealth", f"{m['true_wealth']:,.2f}")
         console.print(table)
         console.print(
             f"signals: {result.signals_total} qualified, {result.signals_dropped} dropped "

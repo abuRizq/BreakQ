@@ -33,6 +33,24 @@ DEFAULT_SCORE_WEIGHTS = {
 
 
 @dataclass
+class AutoWithdrawConfig:
+    """Auto-Sweep / Profit Harvesting: physically withdraw profits above a base.
+
+    When enabled, after every trade close any portfolio equity above
+    ``base_capital`` is **physically deducted** from cash (a real
+    withdrawal), so the equity curve reflects the depleted balance and
+    position sizing naturally caps itself.  The harvested total is tracked
+    as secured income (``total_withdrawn`` in the metrics).
+
+    Disabled by default.  When ``base_capital`` is 0 and enabled, it falls
+    back to the backtest's ``initial_equity`` (or the paper trader's
+    starting cash) as the base.
+    """
+    enabled: bool = False
+    base_capital: float = 0.0  # 0 = use initial_equity as the base
+
+
+@dataclass
 class RiskConfig:
     stop_atr_mult: float = 2.0          # initial stop distance in ATRs
     target_r_multiples: tuple = (1.0, 2.0, 3.0)
@@ -54,6 +72,8 @@ class RiskConfig:
     # book takes a fast synchronized hit (a correlation crash materializing).
     heat_brake_loss: float = 0.0        # 0 = off; pause entries when trailing realized loss > this fraction of equity
     heat_brake_lookback: int = 42       # trailing bars for the realized-loss window (~1 week on 4h)
+    # ── auto-withdraw / profit harvesting (off by default) ──
+    auto_withdraw: AutoWithdrawConfig = field(default_factory=AutoWithdrawConfig)
 
 
 # ── TCA: Transaction Cost Analysis (Almgren-Chriss market-impact model) ──────

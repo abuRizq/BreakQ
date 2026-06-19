@@ -30,7 +30,7 @@ from breakq.domain.telemetry.snapshot import (
 )
 from breakq.domain.telemetry import NullLedgerWriter
 from breakq.domain.models import Signal, Trade
-from breakq.domain.risk import PortfolioGovernor
+from breakq.domain.risk import AutoWithdraw, PortfolioGovernor
 from breakq.domain.signals import build_signal, enrich, rs_rank
 from breakq.domain.signals.scoring import rs_component
 from breakq.shared.timeframes import bars_per_year, tf_seconds
@@ -84,6 +84,9 @@ class Backtester:
         self.ledger = ledger or NullLedgerWriter()
         self.fundamentals = fundamentals or NullFundamentalGate()
         self.sim = ExecutionSimulator(cfg.execution, cfg.risk)
+        aw_cfg = cfg.risk.auto_withdraw
+        base = aw_cfg.base_capital or cfg.backtest.initial_equity
+        self.auto_withdraw = AutoWithdraw(aw_cfg.enabled, base)
 
     def _collect_signals(self, frames: dict[str, pd.DataFrame],
                          ranks: pd.DataFrame, timeframe: str) -> tuple[dict, int]:
@@ -271,6 +274,11 @@ class Backtester:
                             self.ledger.write(build_terminal_update(
                                 pos.signal_id, pos, trade,
                             ))
+                    # Auto-withdraw: sweep equity above base once per exit batch
+                    if trades and self.auto_withdraw.enabled:
+                        self.auto_withdraw.maybe_withdraw(
+                            portfolio, portfolio.equity(last_price), ts=bar.ts,
+                        )
                 last_price[sym] = bar.close
 
             eq_vals.append(portfolio.equity(last_price))
@@ -304,14 +312,29 @@ class Backtester:
                 px, imp = self.sim.exit_fill(pos, ref, last_bar, pos.qty, liquidity="taker")
                 trade = portfolio.close_partial(pos, pos.qty, px, self.sim.fee(pos.qty * px),
                                                 last_ts, "end_of_data", imp)
-                if trade and pos.signal_id:
-                    self.ledger.write(build_terminal_update(pos.signal_id, pos, trade))
+                if trade:
+                    if self.auto_withdraw.enabled:
+                        self.auto_withdraw.maybe_withdraw(
+                            portfolio, portfolio.equity(last_price), ts=last_ts,
+                        )
+                    if pos.signal_id:
+                        self.ledger.write(build_terminal_update(pos.signal_id, pos, trade))
             eq_vals[-1] = portfolio.equity(last_price)
 
         self.ledger.flush()
 
         equity = pd.Series(eq_vals, index=pd.DatetimeIndex(timeline), name="equity")
-        metrics = compute_metrics(equity, portfolio.trades, bars_per_year(timeframe, self.calendar))
+        total_withdrawn = portfolio.total_withdrawn
+        metrics = compute_metrics(
+            equity, portfolio.trades,
+            bars_per_year(timeframe, self.calendar),
+            total_withdrawn=total_withdrawn,
+        )
+        if self.auto_withdraw.enabled:
+            metrics["auto_withdraw_enabled"] = True
+            metrics["auto_withdraw_base_capital"] = self.auto_withdraw.base_capital
+            metrics["auto_withdraw_total_harvested"] = round(total_withdrawn, 2)
+            metrics["auto_withdraw_sweep_count"] = len(portfolio.withdrawals)
         return BacktestResult(
             equity=equity, trades=portfolio.trades, metrics=metrics,
             signals_total=n_signals, signals_dropped=dropped,

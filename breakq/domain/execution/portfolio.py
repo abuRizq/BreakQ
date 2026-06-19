@@ -21,6 +21,16 @@ class Portfolio:
         self.tf_seconds = tf_seconds
         self.positions: dict[str, Position] = {}
         self.trades: list[Trade] = []
+        self._total_withdrawn: float = 0.0
+        self._withdrawals: list[dict] = []
+
+    @property
+    def total_withdrawn(self) -> float:
+        return self._total_withdrawn
+
+    @property
+    def withdrawals(self) -> list[dict]:
+        return list(self._withdrawals)
 
     def equity(self, prices: dict[str, float] | None = None) -> float:
         prices = prices or {}
@@ -29,6 +39,30 @@ class Portfolio:
             price = prices.get(sym, pos.entry_price)
             total += pos.sign * pos.qty * price
         return total
+
+    def withdraw(self, amount: float, ts=None) -> float:
+        """Physically deduct cash from the portfolio (a real withdrawal).
+
+        Deducts *amount* from ``self.cash``, records the event, and returns
+        the amount actually withdrawn (capped at available cash so the
+        portfolio never goes negative from a withdrawal).
+        """
+        amount = min(amount, self.cash)
+        if amount <= 0:
+            return 0.0
+        self.cash -= amount
+        self._total_withdrawn += amount
+        self._withdrawals.append({
+            "ts": ts,
+            "amount": amount,
+            "cumulative": self._total_withdrawn,
+            "cash_after": self.cash,
+        })
+        log.debug(
+            "portfolio: withdrew %.2f (cash now %.2f, total withdrawn %.2f)",
+            amount, self.cash, self._total_withdrawn,
+        )
+        return amount
 
     def open_position(
         self, *, symbol: str, direction: str, qty: float, fill_price: float,

@@ -14,7 +14,8 @@ def max_drawdown(equity: pd.Series) -> float:
     return float(dd.min())
 
 
-def compute_metrics(equity: pd.Series, trades: list, bars_per_year: float) -> dict:
+def compute_metrics(equity: pd.Series, trades: list, bars_per_year: float,
+                    *, total_withdrawn: float = 0.0) -> dict:
     out: dict = {}
     n = len(equity)
     first = float(equity.iloc[0]) if n else 0.0
@@ -23,11 +24,20 @@ def compute_metrics(equity: pd.Series, trades: list, bars_per_year: float) -> di
     out["bars"] = n
     out["initial_equity"] = first
     out["final_equity"] = last
-    out["total_return"] = last / first - 1.0 if first > 0 else float("nan")
+    out["total_withdrawn"] = total_withdrawn
 
-    if first > 0 and last > 0 and n > 1:
-        out["cagr"] = (last / first) ** (bars_per_year / n) - 1.0
-    elif last <= 0:
+    # True wealth = final_equity + total_withdrawn (money already taken out).
+    # Total Return and CAGR reflect the full income generated, not the
+    # depleted account balance.  Risk metrics (Sharpe, Sortino, Max DD)
+    # use the actual equity curve (which includes the withdrawals'
+    # downward steps) — giving an honest view of the balance at risk.
+    true_final = last + total_withdrawn
+    out["true_wealth"] = true_final
+    out["total_return"] = true_final / first - 1.0 if first > 0 else float("nan")
+
+    if first > 0 and true_final > 0 and n > 1:
+        out["cagr"] = (true_final / first) ** (bars_per_year / n) - 1.0
+    elif true_final <= 0:
         out["cagr"] = -1.0
     else:
         out["cagr"] = float("nan")

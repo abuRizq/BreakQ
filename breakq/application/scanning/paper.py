@@ -16,6 +16,7 @@ from rich.table import Table
 
 from breakq.shared.config import EngineConfig
 from breakq.domain.execution import BarView, ExecutionSimulator, Portfolio
+from breakq.domain.risk import AutoWithdraw
 from breakq.domain.telemetry.snapshot import (
     build_blocked_update,
     build_filled_update,
@@ -41,6 +42,9 @@ class PaperTrader:
         self.ledger = ledger or NullLedgerWriter()
         self.sim = ExecutionSimulator(cfg.execution, cfg.risk)
         cash = initial_equity if initial_equity is not None else cfg.backtest.initial_equity
+        aw_cfg = cfg.risk.auto_withdraw
+        base = aw_cfg.base_capital or cash
+        self.auto_withdraw = AutoWithdraw(aw_cfg.enabled, base)
         self.portfolio = Portfolio(cash, tf_seconds(cfg.scan.timeframe))
         if store is not None and initial_equity is None:
             saved_cash = store.kv_get("paper_cash")
@@ -93,6 +97,16 @@ class PaperTrader:
                         self.ledger.write(build_terminal_update(
                             pos.signal_id, pos, trade,
                         ))
+                    # Auto-withdraw: physically deduct excess above base_capital
+                    withdrawn = self.auto_withdraw.maybe_withdraw(
+                        self.portfolio, self.portfolio.equity(last_price),
+                        ts=trade.exit_ts,
+                    )
+                    if withdrawn > 0:
+                        self.console.print(
+                            f"[bold yellow]WITHDRAW[/bold yellow] {withdrawn:,.2f} "
+                            f"(equity was above base {self.auto_withdraw.base_capital:,.2f})"
+                        )
                     if self.store is not None:
                         self.store.insert_trade(trade)
                     self.console.print(
@@ -148,7 +162,11 @@ class PaperTrader:
 
     def _print_status(self, last_price: dict) -> None:
         equity = self.portfolio.equity(last_price)
-        table = Table(title=f"Paper portfolio - equity {equity:,.2f} (cash {self.portfolio.cash:,.2f})")
+        withdrawn = self.portfolio.total_withdrawn
+        title = f"Paper portfolio - equity {equity:,.2f} (cash {self.portfolio.cash:,.2f})"
+        if withdrawn > 0:
+            title += f" | withdrawn {withdrawn:,.2f}"
+        table = Table(title=title)
         for col in ("symbol", "dir", "qty", "entry", "stop", "last", "uPnL", "strategy"):
             table.add_column(col)
         for sym, pos in self.portfolio.positions.items():
