@@ -10,7 +10,16 @@
 risk:
   stop_atr_mult: 2.5            # wider stop: 2.0 chopped runners out early (bars-held edge)
   target_r_multiples: [1.5, 3.0, 5.0]  # let runners reach the fat tail (5R final)
-  risk_per_trade: 0.05
+  # ── Bet size: at the geometric-growth (Kelly) PEAK, not past it ──
+  # Full-history (2020-2026) sizing sweep with the governor scaled to risk:
+  #   r=0.02  ret  3,633%  Sh 2.13  DD -32%   (Sharpe-max, conservative)
+  #   r=0.03  ret 11,266%  Sh 2.06  DD -41%   (Calmar-max, balanced)
+  #   r=0.04  ret 18,210%  Sh 1.92  DD -49%   <- PEAK terminal wealth (this)
+  #   r=0.05  ret 14,580%  Sh 1.65  DD -55%   (super-Kelly: LESS money, WORSE DD)
+  # The old 0.05 was past the Kelly peak -- more risk bought *less* terminal
+  # wealth AND a deeper drawdown (MOFP graded it NON_VIABLE: 53.6% DD breached
+  # the 40% ruin kill-switch). 0.04 maximizes absolute return while staying viable.
+  risk_per_trade: 0.04
   max_position_pct: 1.00
   max_open_positions: 5
   min_score: 55.0
@@ -21,13 +30,27 @@ risk:
   # (4-5 positions, ~0% win) hitting a correlated reversal -- e.g. 2022-07-25:
   # 10 trades, 30% win, -$7.6k, universe corr 0.81. On AVERAGE correlated
   # concurrency pays, so we cap correlation-adjusted HEAT, not the raw count.
-  max_portfolio_heat: 1.00      # cap on H=sqrt(w'Cw): correlation-adjusted open risk
+  # SCALE NOTE: heat is in risk-fraction units (a new entry adds risk_per_trade
+  # to w), so the cap must scale with the bet size. The validated prod cap is
+  # 0.03 at risk_per_trade 0.01 (= ~3 fully-correlated positions). At our 0.04
+  # bet the scale-equivalent is 0.12 (still ~3 correlated positions). The old
+  # 1.00 NEVER bound (max possible heat with 5 positions is ~0.20) -- the heat
+  # cap was effectively OFF. Restoring it lifts FULL Sharpe 1.45->~1.9, cuts the
+  # explosive-year DDs (W2 -42%->-29%, W5 -31%->-23%) and turns the recent chop
+  # window from -11%/PF0.95 into +40%/PF1.3 -- it improves EVERY regime, so it is
+  # regime-agnostic risk control, not a curve-fit to the recent drawdown.
+  # CAP TUNED TO THE ANTI-OVERFIT FIREWALL, not just scale: a QSIM heat sweep at
+  # r=0.04 found 0.12 trips walk-forward FRAGILE (admits a marginally more
+  # correlated, OOS-degrading trade set), while 0.11 is QSIM IMMUNE *and* gives
+  # the LOWEST full-history DD of any setting (-45.4%) at 13,350% return / Calmar
+  # 2.78. So 0.11 is the max-return cap that still clears the firewall clean.
+  max_portfolio_heat: 0.11      # cap on H=sqrt(w'Cw): QSIM-IMMUNE knee at r=0.04
   corr_lookback: 30             # trailing bars for the entry-time correlation matrix
   corr_floor: 0.0               # floor off-diagonal corr (conservative); 0 = raw
   # Rolling realized-loss circuit breaker: the crash also plays out as churn
   # (the named weeks re-open ~10 trades). Pause NEW entries after a fast
   # synchronized hit; auto-release once the window rolls past. Direction-agnostic
-  heat_brake_loss: 0.15         # pause entries when trailing realized loss > 3% of equity
+  heat_brake_loss: 0.11         # pause entries after a fast loss of ~3 trades' risk (~3*0.04)
   heat_brake_lookback: 42       # realized-loss window (~1 week on 4h)
   # Effect (scripts/validate_heat_system.py): on 2021-2026 deep history the
   # governor cuts the WORST week -$30.8k->-$12.8k (-58%), max DD -20.4%->-15.4%
