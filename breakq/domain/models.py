@@ -104,6 +104,12 @@ class Position:
     entry_slippage_bps: float = 0.0      # total adverse bps applied to the entry fill
     entry_partial_reduction: bool = False  # entry was capacity-capped (partial fill)
     tca_aum_scale: float = 1.0           # simulated_capital / entry equity (reused for exits)
+    # ── Futures / margin state (set by the simulator at entry; 0/None in spot mode) ──
+    leverage: float = 1.0                # account leverage applied to this position
+    initial_margin: float = 0.0          # collateral reserved = notional / leverage
+    liq_price: float = 0.0               # mark-price level that triggers liquidation (0 = none)
+    funding_paid: float = 0.0            # cumulative perpetual funding paid (>0) / received (<0)
+    last_funding_ts: datetime | None = None  # last bar timestamp funding was settled through
 
     @property
     def sign(self) -> int:
@@ -112,6 +118,11 @@ class Position:
     @property
     def risk_per_unit(self) -> float:
         return abs(self.entry_price - self.initial_stop)
+
+    def notional(self, price: float | None = None) -> float:
+        """Mark notional = |qty| * mark price (entry price when none supplied)."""
+        px = self.entry_price if price is None else price
+        return abs(self.qty) * float(px)
 
     def to_dict(self) -> dict:
         return {
@@ -133,6 +144,11 @@ class Position:
             "realized_gross": self.realized_gross,
             "last_managed_ts": _iso(self.last_managed_ts) if self.last_managed_ts else None,
             "signal_id": self.signal_id,
+            "leverage": self.leverage,
+            "initial_margin": self.initial_margin,
+            "liq_price": self.liq_price,
+            "funding_paid": self.funding_paid,
+            "last_funding_ts": _iso(self.last_funding_ts) if self.last_funding_ts else None,
         }
 
     @classmethod
@@ -158,6 +174,11 @@ class Position:
             realized_gross=float(d.get("realized_gross", 0.0)),
             last_managed_ts=pd.Timestamp(d["last_managed_ts"]) if d.get("last_managed_ts") else None,
             signal_id=d.get("signal_id", ""),
+            leverage=float(d.get("leverage", 1.0)),
+            initial_margin=float(d.get("initial_margin", 0.0)),
+            liq_price=float(d.get("liq_price", 0.0)),
+            funding_paid=float(d.get("funding_paid", 0.0)),
+            last_funding_ts=pd.Timestamp(d["last_funding_ts"]) if d.get("last_funding_ts") else None,
         )
 
 
@@ -179,6 +200,7 @@ class Trade:
     reason: str  # final exit reason
     bars_held: float | None = None
     score: float = 0.0
+    funding: float = 0.0  # perpetual funding component of pnl (>0 paid, <0 received)
 
     def to_dict(self) -> dict:
         return {
@@ -192,6 +214,7 @@ class Trade:
             "qty": self.qty,
             "pnl": round(self.pnl, 6),
             "fees": round(self.fees, 6),
+            "funding": round(self.funding, 6),
             "r_multiple": round(self.r_multiple, 4),
             "reason": self.reason,
             "bars_held": self.bars_held,

@@ -28,7 +28,10 @@ def _tf_to_ms(timeframe: str) -> int:
 
 
 class BinanceProvider(DataProvider):
-    """Binance REST API provider."""
+    """Binance **spot** REST API provider (api/v3 klines)."""
+
+    KLINES_URL = "https://api.binance.com/api/v3/klines"
+    market = "spot"
 
     def __init__(self, session: Optional[requests.Session] = None):
         self.session = session or requests.Session()
@@ -42,7 +45,7 @@ class BinanceProvider(DataProvider):
         start: Optional[pd.Timestamp] = None,
         end: Optional[pd.Timestamp] = None,
     ) -> pd.DataFrame:
-        url = "https://api.binance.com/api/v3/klines"
+        url = self.KLINES_URL
         all_klines: list = []
 
         # Convert date bounds to millisecond epoch for Binance API
@@ -125,6 +128,21 @@ class BinanceProvider(DataProvider):
         if use_date_range:
             return df
         return df.tail(limit)
+
+
+class BinanceFuturesProvider(BinanceProvider):
+    """Binance **USD-M perpetual futures** REST API provider (fapi/v1 klines).
+
+    The authentic data feed for the futures/margin simulator
+    (``execution.futures.enabled``).  The fapi kline payload is the same 12-field
+    array as spot, so only the endpoint changes; perpetual symbols use the same
+    ``BTCUSDT`` ticker form.  Funding is modelled by a configurable rate in the
+    execution layer rather than fetched here, keeping backtests deterministic and
+    offline-replayable from the kline cache.
+    """
+
+    KLINES_URL = "https://fapi.binance.com/fapi/v1/klines"
+    market = "futures"
 
 
 class YahooProvider(DataProvider):
@@ -240,6 +258,12 @@ class CachedProvider(DataProvider):
         self.provider = provider
         self.cache_dir = cache_dir
         self.calendar = getattr(provider, "calendar", "24/7")
+        # Namespace the cache by market so futures (fapi) klines never collide
+        # with cached spot (api/v3) klines under the same symbol/timeframe key.
+        # Spot keeps the bare key so pre-existing caches stay valid.
+        market = getattr(provider, "market", "")
+        self.market = market
+        self._market_tag = f"_{market}" if market and market != "spot" else ""
 
     def fetch_ohlcv(
         self,
@@ -260,7 +284,7 @@ class CachedProvider(DataProvider):
             date_tag += f"_to{end.strftime('%Y%m%d')}"
 
         cache_path = os.path.join(
-            self.cache_dir, f"{safe_sym}_{timeframe}{date_tag}.pkl"
+            self.cache_dir, f"{safe_sym}_{timeframe}{self._market_tag}{date_tag}.pkl"
         )
 
         df = None
@@ -288,6 +312,7 @@ class CachedProvider(DataProvider):
 
 __all__ = [
     "BinanceProvider",
+    "BinanceFuturesProvider",
     "CachedProvider",
     "DataError",
     "DataProvider",

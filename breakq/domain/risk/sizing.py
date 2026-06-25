@@ -24,6 +24,16 @@ def make_levels(direction: str, entry: float, atr_value: float, risk_cfg) -> Lev
     return Levels(entry=float(entry), stop=float(stop), targets=targets)
 
 
+def round_to_step(qty: float, step: float) -> float:
+    """Round *qty* down to a whole multiple of *step* (a no-op when step <= 0).
+    The single home for lot-size rounding, shared by sizing and the execution
+    simulator's margin/affordability caps."""
+    step = float(step or 0.0)
+    if step > 0:
+        return math.floor(qty / step) * step
+    return qty
+
+
 def position_size(equity: float, entry: float, stop: float, risk_cfg) -> float:
     """Fixed-fractional sizing: risk `risk_per_trade` of equity per trade,
     capped at `max_position_pct` of equity in notional, optionally rounded
@@ -34,7 +44,4 @@ def position_size(equity: float, entry: float, stop: float, risk_cfg) -> float:
     qty = equity * float(risk_cfg.risk_per_trade) / per_unit
     max_qty = equity * float(risk_cfg.max_position_pct) / float(entry)
     qty = min(qty, max_qty)
-    step = float(risk_cfg.qty_step or 0.0)
-    if step > 0:
-        qty = math.floor(qty / step) * step
-    return max(qty, 0.0)
+    return max(round_to_step(qty, risk_cfg.qty_step), 0.0)

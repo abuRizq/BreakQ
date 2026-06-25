@@ -26,9 +26,11 @@ import logging
 import math
 from dataclasses import dataclass
 
+import pandas as pd
+
 from breakq.shared.config import ExecutionConfig, RiskConfig
 from breakq.domain.models import Position, Signal, Trade
-from breakq.domain.risk import position_size
+from breakq.domain.risk import position_size, round_to_step
 from .portfolio import Portfolio
 from .tca import TCAModel
 
@@ -57,9 +59,35 @@ class ExecutionSimulator:
         self.fee_rate = float(exec_cfg.commission_bps) / 1e4
         self.tca_cfg = exec_cfg.tca
         self.tca = TCAModel(exec_cfg.tca)
+        self.fut = exec_cfg.futures
+        self.fut_on = self.fut is not None and self.fut.enabled
+        if self.fut_on:
+            # Resolve the immutable futures params once (out of the per-bar paths).
+            lev = float(self.fut.leverage)
+            self._leverage = lev if lev > 0 else 1.0
+            self._liq_fee = float(self.fut.liquidation_fee_rate)
+            self._funding_rate = float(self.fut.funding_rate)
+            self._funding_interval_s = float(self.fut.funding_interval_hours) * 3600.0
+            self._funding_td = pd.Timedelta(hours=float(self.fut.funding_interval_hours))
 
     def fee(self, notional: float) -> float:
         return abs(notional) * self.fee_rate
+
+    # ── futures margin sizing ────────────────────────────────────────────────
+    def _max_qty_for_margin(self, portfolio: Portfolio, equity: float, fill: float) -> float:
+        """Largest qty whose initial margin (notional/leverage) fits the free
+        collateral.  Applied **symmetrically** to longs and shorts — the fix for
+        the legacy asymmetry where shorts minted unbounded free notional."""
+        avail = portfolio.available_margin(equity)
+        if avail <= 0 or fill <= 0:
+            return 0.0
+        return avail * self._leverage / fill
+
+    def _apply_margin_cap(self, portfolio: Portfolio, equity: float,
+                          fill: float, qty: float) -> float:
+        """Cap *qty* by available margin (both directions) and round to qty_step."""
+        qty = min(qty, self._max_qty_for_margin(portfolio, equity, fill))
+        return round_to_step(qty, self.risk.qty_step)
 
     def _aum_scale(self, equity: float) -> float:
         """simulated_capital / equity, so a backtest's position *fraction* maps to
@@ -110,11 +138,14 @@ class ExecutionSimulator:
         fill = ref_price * (1.0 + s * quote.slippage_bps / 1e4)
         if not math.isfinite(fill) or fill <= 0 or s * (fill - sig.stop) <= 0:
             return None
-        if s == 1:
-            affordable = max(portfolio.cash, 0.0) / (fill * (1.0 + self.fee_rate))
-            qty = min(qty, affordable)
-        if self.risk.qty_step:
-            qty = math.floor(qty / self.risk.qty_step) * self.risk.qty_step
+        if self.fut_on:
+            # symmetric margin cap (both legs limited by free collateral)
+            qty = self._apply_margin_cap(portfolio, equity, fill, qty)
+        else:
+            if s == 1:
+                affordable = max(portfolio.cash, 0.0) / (fill * (1.0 + self.fee_rate))
+                qty = min(qty, affordable)
+            qty = round_to_step(qty, self.risk.qty_step)
         if qty <= 0:
             return None
 
@@ -141,12 +172,14 @@ class ExecutionSimulator:
         if s * (fill - sig.stop) <= 0:
             return None
         qty = position_size(equity, fill, sig.stop, self.risk)
-        if s == 1:
-            # cash constraint for longs
+        if self.fut_on:
+            # symmetric margin cap (both legs limited by free collateral)
+            qty = self._apply_margin_cap(portfolio, equity, fill, qty)
+        elif s == 1:
+            # legacy spot cash constraint for longs only
             affordable = max(portfolio.cash, 0.0) / (fill * (1.0 + self.fee_rate))
             qty = min(qty, affordable)
-            if self.risk.qty_step:
-                qty = math.floor(qty / self.risk.qty_step) * self.risk.qty_step
+            qty = round_to_step(qty, self.risk.qty_step)
         if qty <= 0:
             return None
         pos = portfolio.open_position(
@@ -184,6 +217,60 @@ class ExecutionSimulator:
         )
         return ref * (1.0 - s * q.slippage_bps / 1e4), q.impact_bps
 
+    # ── futures: funding + liquidation ──────────────────────────────────────
+    def accrue_funding(self, portfolio: Portfolio, pos: Position, bar: "BarView") -> float:
+        """Settle perpetual funding for every whole funding interval elapsed
+        since the position's last settlement up to ``bar.ts``.
+
+        Funding cashflow per interval = ``sign * rate * mark_notional`` (a
+        positive rate => longs pay shorts).  The amount the trader *pays* is
+        debited from the wallet and accumulated on the position so it folds into
+        the trade's net PnL at close (preserving ``final = initial + Σ pnl``).
+        Returns the funding charged on this bar (0 when disabled / no interval).
+        """
+        if not self.fut_on or self._funding_rate == 0.0 or self._funding_interval_s <= 0:
+            return 0.0
+        last = pos.last_funding_ts or pos.entry_ts
+        try:
+            elapsed_s = (bar.ts - last).total_seconds()
+        except (TypeError, AttributeError):
+            return 0.0
+        n = int(elapsed_s // self._funding_interval_s)
+        if n <= 0:
+            return 0.0
+        pos.last_funding_ts = last + self._funding_td * n
+        amt = pos.sign * self._funding_rate * pos.notional(bar.close) * n  # >0 = trader pays
+        portfolio.cash -= amt
+        pos.funding_paid += amt
+        return amt
+
+    def _check_liquidation(self, portfolio: Portfolio, pos: Position,
+                           bar: "BarView") -> Trade | None:
+        """Force-close the whole position at its maintenance-margin liquidation
+        level when the bar reaches it *before* the protective stop.  Returns the
+        liquidation Trade, or None if not liquidated."""
+        if not self.fut_on or not pos.liq_price or pos.liq_price <= 0:
+            return None
+        s = pos.sign
+        liq = pos.liq_price
+        # Liquidation only matters when the liq level is closer to entry than the
+        # stop (otherwise the resting stop fills first on the way there).
+        liq_closer = (liq > pos.stop) if s == 1 else (liq < pos.stop)
+        if not liq_closer:
+            return None
+        o, h, l = bar.open, bar.high, bar.low
+        gap = s * (o - liq) <= 0          # opened already through the liq level
+        reached = gap or ((l <= liq) if s == 1 else (h >= liq))
+        if not reached:
+            return None
+        ref = o if gap else liq
+        px, imp = self.exit_fill(pos, ref, bar, pos.qty, liquidity="taker", gap=gap)
+        # commission + a liquidation penalty on the notional (the exchange's
+        # liquidation clearance fee); together this bounds the loss at ~margin.
+        notl = pos.notional(px)
+        fee = self.fee(notl) + self._liq_fee * notl
+        return portfolio.close_partial(pos, pos.qty, px, fee, bar.ts, "liquidation", imp)
+
     def _target_hit(self, s: int, h: float, l: float, level: float) -> bool:
         """Limit-fill trigger.  With TCA on, a maker order requires the price to
         strictly *pierce* the level (queue-position proxy); otherwise a touch
@@ -198,6 +285,15 @@ class ExecutionSimulator:
         s = pos.sign
         o, h, l, c = bar.open, bar.high, bar.low, bar.close
         pos.last_managed_ts = bar.ts
+
+        # 0) futures: settle perpetual funding for elapsed intervals, then check
+        #    for a maintenance-margin liquidation (caps the loss at ~the margin).
+        if self.fut_on:
+            self.accrue_funding(portfolio, pos, bar)
+            liq = self._check_liquidation(portfolio, pos, bar)
+            if liq is not None:
+                done.append(liq)
+                return done
 
         # 1) stop first (conservative)
         if s * (o - pos.stop) <= 0:

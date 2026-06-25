@@ -45,7 +45,8 @@ class PaperTrader:
         aw_cfg = cfg.risk.auto_withdraw
         base = aw_cfg.base_capital or cash
         self.auto_withdraw = AutoWithdraw(aw_cfg.enabled, base)
-        self.portfolio = Portfolio(cash, tf_seconds(cfg.scan.timeframe))
+        self.portfolio = Portfolio(cash, tf_seconds(cfg.scan.timeframe),
+                                   futures=cfg.execution.futures)
         if store is not None and initial_equity is None:
             saved_cash = store.kv_get("paper_cash")
             if saved_cash is not None:

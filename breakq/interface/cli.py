@@ -25,7 +25,14 @@ from breakq.application.backtest import Backtester
 from breakq.application.backtest.reports import generate_detailed_reports
 from breakq.shared.config import EngineConfig, set_path
 from breakq.infrastructure.config_loader import load_config
-from breakq.infrastructure.data import BinanceProvider, CachedProvider, DataError, SyntheticProvider, YahooProvider
+from breakq.infrastructure.data import (
+    BinanceFuturesProvider,
+    BinanceProvider,
+    CachedProvider,
+    DataError,
+    SyntheticProvider,
+    YahooProvider,
+)
 from breakq.application.scanning import PaperTrader, Scanner
 from breakq.infrastructure.fundamentals import FundamentalFilter, base_asset
 from breakq.infrastructure.ledger.writer import LedgerWriter, NullLedgerWriter
@@ -54,11 +61,16 @@ def _setup_logging(verbose: bool) -> None:
 def make_provider(name: str, cfg: EngineConfig):
     if name == "binance":
         return BinanceProvider()
+    if name in ("binance_futures", "binance-futures"):
+        return BinanceFuturesProvider()
     if name == "yahoo":
         return YahooProvider()
     if name == "synthetic":
         return SyntheticProvider()
-    raise SystemExit(f"unknown provider {name!r} (choose binance | yahoo | synthetic)")
+    raise SystemExit(
+        f"unknown provider {name!r} "
+        "(choose binance | binance_futures | yahoo | synthetic)"
+    )
 
 
 def build_strategies(cfg: EngineConfig) -> list:
@@ -806,7 +818,8 @@ def cmd_news(cfg: EngineConfig, args) -> int:
 # ---------------------------------------------------------------- argparse
 def _add_common(p: argparse.ArgumentParser) -> None:
     p.add_argument("--config", help="YAML config file (see config/default.yaml)")
-    p.add_argument("--provider", choices=["binance", "yahoo", "synthetic"])
+    p.add_argument("--provider",
+                   choices=["binance", "binance_futures", "yahoo", "synthetic"])
     p.add_argument("--symbols", help="comma-separated symbol list")
     p.add_argument("--timeframe", help="bar interval, e.g. 15m 1h 4h 1d")
     p.add_argument("--min-score", type=float, dest="min_score")

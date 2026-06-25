@@ -86,6 +86,8 @@ risk:
     base_capital: 8100.0
 
 execution:
+  futures:
+    enabled: true
   slippage_bps: 5.0
   commission_bps: 10.0
   tp1_fraction: 0.5

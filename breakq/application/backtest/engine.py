@@ -207,7 +207,8 @@ class Backtester:
         sd = {sym: _SymbolData(fdf) for sym, fdf in frames.items()}
         timeline = sorted(set().union(*(set(d.index) for d in sd.values())))
 
-        portfolio = Portfolio(cfg.backtest.initial_equity, tf_seconds(timeframe))
+        portfolio = Portfolio(cfg.backtest.initial_equity, tf_seconds(timeframe),
+                              futures=cfg.execution.futures)
         pending: dict[str, Signal] = {}
         last_price: dict[str, float] = {}
         eq_vals: list[float] = []

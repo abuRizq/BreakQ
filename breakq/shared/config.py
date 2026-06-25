@@ -102,6 +102,40 @@ class TCAConfig:
     gap_multiplier: float = 2.0         # fixed (NOT exponential) penalty when a gap blows a stop
 
 
+# ── Futures / Margin model (perpetual-swap simulator) ────────────────────────
+# The institutional execution model for a USD-margined perpetual-futures account.
+# When ``enabled`` the engine stops behaving like the inconsistent spot hybrid
+# (cash-constrained longs but free, marginless shorts) and instead simulates a
+# real cross-margin futures book:
+#   * BOTH legs are sized symmetrically against *available margin* (initial
+#     margin = notional / leverage), so a short can no longer mint unbounded
+#     free notional, and short proceeds can no longer secretly fund longs;
+#   * positions accrue periodic **funding** (longs pay shorts when the funding
+#     rate is positive, mirrored when negative) every ``funding_interval_hours``;
+#   * a position that breaches its **maintenance margin** is **liquidated** at a
+#     mark-price-derived liquidation level (with a liquidation penalty), which
+#     correctly bounds a loss at ~the posted margin rather than letting a short
+#     run unbounded.
+# OFF by default: when ``enabled`` is false the simulator keeps its legacy
+# spot-style behaviour bit-for-bit (so the spot-validated configs and the full
+# test suite are unchanged).  See breakq/domain/execution/portfolio.py +
+# simulator.py.  The matching authentic data feed is the ``binance_futures``
+# provider (fapi USD-M klines).
+@dataclass
+class FuturesConfig:
+    enabled: bool = False               # engage the futures/margin model (else legacy spot path)
+    leverage: float = 3.0               # account leverage: initial margin = notional / leverage
+    maintenance_margin_rate: float = 0.005  # MMR: maintenance margin = notional * mmr (0.5%)
+    # Perpetual funding.  Per-interval rate charged on the position's mark
+    # notional; a positive rate means longs pay shorts (the typical contango
+    # carry).  Default 0.0 => no funding (neutral) so legacy results reproduce;
+    # set to a realistic constant (Binance baseline ~0.0001 / 8h ≈ 11%/yr) or a
+    # measured average for a true perpetual carry.
+    funding_rate: float = 0.0
+    funding_interval_hours: float = 8.0  # funding charged every N hours (Binance USD-M = 8h)
+    liquidation_fee_rate: float = 0.0125  # extra taker penalty on a forced liquidation (1.25%)
+
+
 @dataclass
 class ExecutionConfig:
     slippage_bps: float = 5.0           # adverse slippage on market/stop fills
@@ -112,6 +146,7 @@ class ExecutionConfig:
     trail_from_entry: bool = False      # trail immediately vs. only after TP1
     exit_at_final_target: bool = True   # take remainder off at last R target
     tca: TCAConfig = field(default_factory=TCAConfig)
+    futures: FuturesConfig = field(default_factory=FuturesConfig)
 
 
 @dataclass
