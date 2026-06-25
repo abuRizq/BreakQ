@@ -37,7 +37,7 @@ risk:
 
 execution:
   slippage_bps: 5.0
-  commission_bps: 10.0
+  commission_bps: 4.0
   tp1_fraction: 0.5
   breakeven_after_tp1: true
   trail_atr_mult: 2.5           # tighter chandelier locks gains on runners
@@ -51,10 +51,18 @@ execution:
     maker_spread_bps: 1.0
     taker_spread_bps: 5.0
     gap_multiplier: 2.0
+  # ── Perpetual-futures / margin model (breakq/domain/execution) ──
+  futures:
+    enabled: true
+    leverage: 3.0               # account leverage; initial margin = notional / 3
+    maintenance_margin_rate: 0.005   # 0.5% MMR (Binance USD-M tier-1)
+    funding_rate: 0.0001        # ~0.01%/8h (~11%/yr) typical contango carry
+    funding_interval_hours: 8.0
+    liquidation_fee_rate: 0.0125  # 1.25% clearance penalty on forced liquidation
 
 scan:
-  provider: binance
-  symbols: [BTCUSDT, ETHUSDT, SOLUSDT, BNBUSDT, XRPUSDT, ADAUSDT, DOGEUSDT, AVAXUSDT, LINKUSDT, DOTUSDT]
+  provider: binance_futures      # Binance USD-M perpetual klines (fapi)
+  symbols: [BTCUSDT, ETHUSDT, SOLUSDT, BNBUSDT, ADAUSDT, DOGEUSDT, AVAXUSDT, LINKUSDT, DOTUSDT, NEARUSDT, SUIUSDT, FETUSDT, INJUSDT]
   timeframe: 4h
   lookback_bars: 420
 
