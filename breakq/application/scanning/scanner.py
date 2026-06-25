@@ -169,6 +169,11 @@ class Scanner:
                 )
             except Exception:  # noqa: BLE001 - the loop must survive transient errors
                 log.exception("scan cycle failed")
+                if once:
+                    # A one-shot run is a diagnostic/scripted probe: surface the
+                    # failure (non-zero exit / JSON error envelope) instead of
+                    # masking it. The continuous loop keeps surviving below.
+                    raise
             if once:
                 return
             time.sleep(max(1.0, poll - (time.time() - started)))

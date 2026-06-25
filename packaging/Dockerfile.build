@@ -1,0 +1,48 @@
+# syntax=docker/dockerfile:1
+#
+# Build the BreakQ standalone Linux binary inside a container — reproducible and
+# source-hidden (Nuitka compiles the .py sources to machine code; only the binary
+# leaves the build). Used when a native WSL/Linux build env isn't available.
+#
+# Base = Debian 11 "bullseye" (glibc 2.31): a broadly VPS-compatible baseline.
+# The binary will run on any Linux with glibc >= 2.31 (Ubuntu 20.04+, Debian 11+,
+# most current VPS images). For older targets (e.g. CentOS 7 / glibc 2.17) switch
+# the base to a manylinux2014 image.
+#
+# Export just the artifacts to the host with BuildKit:
+#   docker build -f packaging/Dockerfile.build --target export \
+#     --output type=local,dest=build/dist .
+# -> writes build/dist/breakq and build/dist/nuitka-report-linux.xml
+
+FROM python:3.11-slim-bullseye AS builder
+
+# C toolchain (gcc) + patchelf (required by Nuitka --onefile on Linux).
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends build-essential patchelf \
+ && rm -rf /var/lib/apt/lists/*
+
+WORKDIR /src
+
+# Dependency layer (cached unless requirements.txt changes).
+COPY requirements.txt ./
+RUN pip install --no-cache-dir -r requirements.txt nuitka
+
+# Source layer.
+COPY breakq ./breakq
+COPY breakq_main.py ./
+
+# Flags kept in sync with packaging/build_windows.ps1 / build_linux.sh.
+RUN python -m nuitka \
+      --standalone --onefile --assume-yes-for-downloads --lto=no \
+      --python-flag=no_docstrings \
+      --nofollow-import-to=yfinance --nofollow-import-to=pytest --nofollow-import-to=tkinter \
+      --company-name=BreakQ --product-name=BreakQ --product-version=0.1.0 \
+      --output-dir=/out --output-filename=breakq \
+      --report=/out/nuitka-report-linux.xml \
+      breakq_main.py \
+ && chmod +x /out/breakq
+
+# Minimal export stage: `--output type=local` writes only these files to the host.
+FROM scratch AS export
+COPY --from=builder /out/breakq /breakq
+COPY --from=builder /out/nuitka-report-linux.xml /nuitka-report-linux.xml

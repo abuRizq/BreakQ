@@ -1,8 +1,10 @@
 import pandas as pd
+import pytest
 
 from breakq.shared.config import EngineConfig
 from breakq.infrastructure.data import SyntheticProvider
 from breakq.application.scanning import Scanner
+from breakq.application.scanning.paper import PaperTrader
 from breakq.domain.models import Position, Signal
 from breakq.domain.signals import DonchianBreakout
 from breakq.infrastructure.store import SignalStore
@@ -71,4 +73,48 @@ def test_scanner_scan_once_offline(tmp_path):
     again = scanner.scan_once()
     keys = {(s.symbol, s.strategy, s.direction) for s in sigs}
     assert all((s.symbol, s.strategy, s.direction) not in keys for s in again)
+    store.close()
+
+
+class _BoomScanner:
+    """Minimal scanner stub whose scan cycle always fails."""
+
+    store = None
+
+    def scan_once(self):
+        raise RuntimeError("simulated cycle failure")
+
+
+def test_paper_run_once_propagates_failure():
+    """A one-shot paper cycle must surface its error, not exit 0 silently.
+
+    The continuous loop is intentionally resilient (logs + keeps going), but a
+    ``--once`` probe is a scripted/diagnostic run whose exit code must reflect a
+    failed cycle so no error is swallowed.
+    """
+    cfg = EngineConfig()
+    cfg.scan.timeframe = "1h"
+    trader = PaperTrader(_BoomScanner(), cfg, store=None, initial_equity=10_000.0)
+    with pytest.raises(RuntimeError, match="simulated cycle failure"):
+        trader.run(once=True)
+
+
+def test_scanner_run_loop_once_propagates_failure(tmp_path):
+    """A one-shot scan loop must surface a failed cycle, not return silently."""
+    cfg = EngineConfig()
+    cfg.scan.provider = "synthetic"
+    cfg.scan.symbols = ["ALPHA"]
+    cfg.scan.timeframe = "1h"
+    store = SignalStore(str(tmp_path / "scan.db"))
+    scanner = Scanner(
+        SyntheticProvider(seed=5), [DonchianBreakout()], cfg,
+        store=store, notifier=None,
+    )
+
+    def _boom():
+        raise RuntimeError("simulated scan failure")
+
+    scanner.scan_once = _boom
+    with pytest.raises(RuntimeError, match="simulated scan failure"):
+        scanner.run_loop(once=True)
     store.close()

@@ -1,0 +1,26 @@
+# Keep the Docker build context small & deterministic. The build only needs
+# requirements.txt, breakq/, and breakq_main.py (see packaging/Dockerfile.build).
+.git
+.venv
+.venv-linux
+build
+dist
+runs
+sessions
+.cache
+data
+output
+*.db
+*.jsonl
+.pytest_cache
+__pycache__
+*.py[cod]
+*.egg-info
+tests
+scripts
+docs
+config
+.claude
+.agent
+.idea
+.vscode

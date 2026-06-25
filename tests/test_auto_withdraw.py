@@ -267,12 +267,18 @@ class TestAutoWithdrawConfig:
         assert cfg.risk.auto_withdraw.base_capital == 8100.0
 
     def test_load_live_config(self):
-        """The live-breakout-aggressive.yaml loads auto_withdraw correctly."""
+        """The live-breakout-aggressive.yaml loads auto_withdraw correctly.
+
+        The aggressive config ships with auto-sweep OFF (auto_withdraw is
+        off-by-default; the documented validated compounding results require it
+        off). base_capital is still wired to the account size (8100) so the
+        feature is ready to flip on without re-tuning.
+        """
         import os
         config_path = os.path.join("config", "live-breakout-aggressive.yaml")
         if not os.path.exists(config_path):
             pytest.skip("live config not found")
         from breakq.infrastructure.config_loader import load_config
         cfg = load_config(config_path)
-        assert cfg.risk.auto_withdraw.enabled is True
+        assert cfg.risk.auto_withdraw.enabled is False
         assert cfg.risk.auto_withdraw.base_capital == 8100.0
