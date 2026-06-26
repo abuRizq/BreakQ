@@ -1,0 +1,189 @@
+# ════════════════════════════════════════════════════════════════════════════
+# live-breakout-conservative.yaml — the CONSERVATIVE, low-drawdown sibling of
+# live-breakout-aggressive.yaml.  Same validated breakout edge + same exit
+# structure + same venue (3x-capable USD-M perpetual sim, here de-levered to 2x);
+# the ONLY thing that changes is the RISK DIAL.  Built to be the stable
+# foundation of a portfolio — it sacrifices raw return for a much shallower,
+# smoother equity curve and a higher worst-case-regime Sharpe.
+#
+# Usage:
+#   breakq backtest --config config/live-breakout-conservative.yaml      # full history
+#   breakq qsim     --config config/live-breakout-conservative.yaml      # anti-overfit firewall
+#   breakq backtest --config config/live-breakout-conservative.yaml --bars 3000   # recent-only view
+#
+# ── Why this config exists (derivation) ──
+# The aggressive sibling sits at the Kelly PEAK (r=0.03 / heat=0.10) — maximum
+# compound growth, but a -33% worst-window drawdown on 3x leverage.  This config
+# steps WELL below Kelly.  The key, non-obvious finding (scripts/regime_breakdown.py
+# across the six isolated 1-year regime windows): per-window Sharpe / PF / Calmar
+# are scale-INVARIANT to the risk dial, so cutting risk does NOT cost risk-adjusted
+# quality — it only lowers the absolute return AND the absolute drawdown together.
+# Moreover, dropping the correlation-heat cap from 0.10 -> 0.05 (less correlated
+# concentration => a smoother curve) actually RAISES the worst-window Sharpe.
+# So the conservative book is not merely "the aggressive book turned down" — on a
+# risk-adjusted basis it is strictly BETTER, just smaller.
+#
+#   per-regime metric (worst window)   Aggressive (r.03/heat.10)   THIS (r.015/heat.05)
+#   max drawdown                              -33.1%                      -18.8%
+#   Sharpe                                      1.14                        1.25
+#   profit factor                               1.25                        1.36
+#   Calmar                                      1.91                        2.12
+#
+# ── Validated performance (binance_futures 4h, 13 majors, 2x leverage) ──
+# Per-regime breakdown (scripts/regime_breakdown.py); every isolated 1-year
+# window is net-positive with Sharpe >= 1.25, PF >= 1.36, maxDD shallower than 19%:
+#   window                       ret%   Sharpe  Sortino  maxDD%   PF
+#   2020-21 recovery             69.1    2.21    2.62    -15.5   1.76
+#   2021-22 bull -> top          99.7    2.50    2.66    -11.7   2.17
+#   2022-23 bottom (binding)     32.9    1.25    1.40    -15.6   1.36
+#   2023-24 grind up             84.3    2.10    2.25    -14.9   1.62
+#   2024-25 bull                 99.0    2.78    3.18    -11.5   2.30
+#   2025-26 chop                 63.9    1.75    2.16    -18.8   1.56
+# The 2022-23 bottom is still the binding regime, but here it holds a REAL edge
+# (PF 1.36 / Sharpe 1.25) — better than the aggressive book's binding regime.
+#
+# ── If you want even MORE conservative (a "very low DD" dial) ──
+# Drop to r=0.012 / heat=0.04: worst-window maxDD -15.2%, same Sharpe ~1.25/PF,
+# but ~half the compound return.  This file ships the higher (r=0.015/heat=0.05)
+# point as the best PROFIT-within-a-conservative-envelope tradeoff.
+# ════════════════════════════════════════════════════════════════════════════
+
+risk:
+  # ── Exit structure (UNCHANGED from the validated aggressive book) ──
+  # Tighter stop + delayed first scale-out: on the fee+funding venue a 2.0-ATR
+  # stop cuts funding bleed and shrinks the R unit, and a delayed TP1 (2.0R) lets
+  # winners breathe before half is banked, then the runner rides to the 5R tail.
+  stop_atr_mult: 2.0
+  target_r_multiples: [2.0, 3.5, 5.0]
+
+  # ── Bet size: WELL BELOW the Kelly peak (the conservative core) ──
+  # Aggressive sits at r=0.03 (Kelly peak).  This halves it to r=0.015.  Because
+  # risk-adjusted quality is scale-invariant (see header), the cost is only raw
+  # return, while the worst-window drawdown roughly halves (-33% -> -19%).  The
+  # heat cap (below) is the true total-risk governor; r sets the granularity.
+  risk_per_trade: 0.015
+  max_position_pct: 1.00
+  max_open_positions: 6         # KEEP 6 — diversification across the cluster is
+                                # what lifts the binding-regime Sharpe; dropping
+                                # to 4 cut it (1.25 -> 0.86) for no DD benefit.
+  min_score: 55.0               # validated plateau; raising to 60 degraded the
+                                # grind-up window without helping the binding one.
+  allow_short: true
+
+  # ── Correlation-aware portfolio heat governor (breakq/risk/governor.py) ──
+  # Heat H=sqrt(w'Cw) is in risk-fraction units, so it is the master TOTAL-risk
+  # dial regardless of per-trade size.  Halving it (0.10 -> 0.05) is what makes
+  # this book conservative: it caps concurrent correlated exposure, which both
+  # shallows the drawdown AND smooths the curve (worst-window Sharpe 1.14 -> 1.25).
+  # heat 0.05 keeps the heat/risk ratio (~3.3) of the validated aggressive book,
+  # so the concurrency behaviour the firewall certified is preserved — just smaller.
+  max_portfolio_heat: 0.05
+  corr_lookback: 30
+  corr_floor: 0.0
+  # Rolling realized-loss circuit breaker, scaled proportionally to the lower risk
+  # (aggressive 0.15 at r=0.03 -> 0.075 at r=0.015, still ~5 trades' risk).
+  heat_brake_loss: 0.075
+  heat_brake_lookback: 42
+
+  # ── Auto-Sweep / Profit Harvesting (off) ──
+  auto_withdraw:
+    enabled: false
+    base_capital: 100000.0
+
+execution:
+  slippage_bps: 5.0
+  commission_bps: 4.0            # USD-M perp taker fee ~0.04%
+  tp1_fraction: 0.5
+  breakeven_after_tp1: true
+  trail_atr_mult: 2.5           # chandelier trail on the runner after TP1
+  exit_at_final_target: true
+  tca:
+    enabled: true
+    gamma_constant: 0.2
+    vol_ratio_cap: 3.0
+    simulated_capital: 0.0
+    max_participation_rate: 0.10
+    maker_spread_bps: 1.0
+    taker_spread_bps: 5.0
+    gap_multiplier: 2.0
+  # ── Perpetual-futures / margin model (breakq/domain/execution) ──
+  futures:
+    enabled: true
+    leverage: 2.0               # de-levered 3x -> 2x: liquidation price sits ~2x
+                                # further from entry (a real live-trading safety
+                                # buffer) at negligible backtest cost — at this
+                                # conservative sizing the margin cap never binds,
+                                # so results are ~identical to 3x but far safer.
+    maintenance_margin_rate: 0.005   # 0.5% MMR (Binance USD-M tier-1)
+    funding_rate: 0.0001        # ~0.01%/8h (~11%/yr) typical contango carry
+    funding_interval_hours: 8.0
+    liquidation_fee_rate: 0.0125  # 1.25% clearance penalty on forced liquidation
+
+scan:
+  provider: binance_futures      # Binance USD-M perpetual klines (fapi)
+  symbols: [BTCUSDT, ETHUSDT, SOLUSDT, BNBUSDT, ADAUSDT, DOGEUSDT, AVAXUSDT, LINKUSDT, DOTUSDT, NEARUSDT, SUIUSDT, FETUSDT, INJUSDT]
+  timeframe: 4h
+  lookback_bars: 420
+
+backtest:
+  initial_equity: 100000.0
+  # Default to the FULL futures history (~2020-08 onward), the window the edge is
+  # certified on.  Override with --bars 3000 for a recent-only view.
+  bars: 13000
+  warmup_bars: 210
+# start_date: "2024-01-01"
+# end_date: "2024-12-31"
+
+
+paths:
+  db_path: data/breakq.db
+  runs_dir: runs              # backtest run workspaces: runs/<run_id>/{machine,agent,human}/
+  sessions_dir: sessions      # continuous live-mode logs
+  jsonl_path: sessions/signals.jsonl
+  cache_dir: .cache
+  output_dir: output          # legacy read-only fallback
+
+alerts:
+  console: true
+  jsonl: false
+
+ledger:
+  enabled: true
+  path_template: "sessions/{mode}/ledger_{date}.jsonl"
+  buffer_size: 50
+  include_vetoed: true
+  compress_on_close: false
+
+# Fundamental/news gate is OFF (pure technical breakout edge on the futures venue).
+fundamentals:
+  enabled: false
+  news_provider: file
+  news_file: data/real_news.jsonl
+  calendar_file: config/historical-calendar.yaml
+  sentiment_veto: 0.5
+  sentiment_lookback_hours: 24.0
+  sentiment_half_life_hours: 6.0
+  blackout_pre_hours: 12.0
+  blackout_post_hours: 2.0
+  min_impact: high
+  cache_ttl_seconds: 300
+
+# ── Strategy: breakout-only (DonchianBreakout) — UNCHANGED from the aggressive book ──
+#   * max_width_atr 3.5: only break out of TIGHT bases (stored energy).
+#   * vol_z_min 1.5: require a genuine volume surge to confirm the breakout.
+strategies:
+  breakout:
+    enabled: true
+    max_width_atr: 3.5
+    vol_z_min: 1.5
+
+# Ledger-feature-study weighting (UNCHANGED): structure (channel tightness) is the
+# true edge; quality/rs were anti-predictive of realized R.
+score_weights:
+  trend: 0.20
+  velocity: 0.15
+  volume: 0.25
+  quality: 0.00
+  structure: 0.40
+  rs: 0.00
+  news: 0.00

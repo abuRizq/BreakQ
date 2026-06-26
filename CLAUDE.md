@@ -24,6 +24,8 @@ breakq backtest --config config/backtest-meanreversion-tuned.yaml  # optimizer-t
 breakq backtest --config config/backtest-meanreversion-optimized.yaml  # robustness-first standalone MR (shorts-tilt + max_stretch quality gate; QSIM IMMUNE on the recent window, MOFP HEALTHY/B)
 breakq backtest --config config/backtest-portfolio.yaml          # breakout + mean-reversion PORTFOLIO (meets the full CAGR/Sortino/DD/trades/PF target)
 breakq backtest --config config/backtest-futures.yaml            # the breakout edge on the REAL futures/margin simulator (perp leverage + funding + liquidation)
+breakq backtest --config config/live-breakout-aggressive.yaml    # aggressive futures breakout book (Kelly-peak sizing r=0.03/heat=0.10; QSIM IMMUNE; ~-31% maxDD)
+breakq backtest --config config/live-breakout-conservative.yaml  # CONSERVATIVE low-DD sibling (half-Kelly r=0.015/heat=0.05, 2x lev; same Sharpe ~2.25, ~-19% maxDD; portfolio foundation)
 breakq backtest --provider synthetic --symbols ALPHA,BETA --bars 4000   # offline, deterministic
 breakq qsim --config config/backtest-fundamentals.yaml   # QSIM anti-overfitting matrix (see below)
 breakq qsim --config config/backtest-fundamentals.yaml --quick   # fast reduced-budget QSIM pass
