@@ -51,6 +51,40 @@ class AutoWithdrawConfig:
 
 
 @dataclass
+class DailyBrakeConfig:
+    """FTMO-style mechanical loss guard (off by default).
+
+    A live-trading hard backstop that *flattens the book and halts new entries*
+    before a prop-firm loss line is touched.  Two independent triggers, both
+    evaluated on each marked bar using only that bar's equity (no future bars,
+    so the no-lookahead invariant holds; the brake is friction on the realized
+    path, exactly like a protective stop):
+
+      * intraday DAILY brake (``daily_halt_loss``): when equity falls this
+        fraction below the current UTC day's opening equity, flatten the book
+        and stop opening new positions until the next UTC day.  Set it strictly
+        BELOW the real daily-loss limit so one further bar's slippage cannot
+        push the realized day-loss past the limit.
+      * static FLOOR (``static_floor_loss``): when equity falls this fraction
+        below the static ``initial_balance`` (0 => ``backtest.initial_equity``),
+        flatten and halt for the *rest of the run* -- a permanent kill-switch.
+        Mirrors FTMO's static max-loss line, which does NOT trail the high.
+
+    On a compounding backtest the static floor never fires (equity only grows
+    above the initial balance) and the daily brake fires only on a genuine
+    multi-bar bleed day, so enabling this on a well-sized book leaves the
+    validated metrics essentially unchanged -- it is a tail backstop, not a
+    return lever.  The PRIMARY loss control is still position sizing (the heat
+    cap bounds the worst single-bar correlated loss; full-history max-drawdown
+    upper-bounds loss-from-initial).  Used identically by the backtest engine.
+    """
+    enabled: bool = False
+    initial_balance: float = 0.0   # 0 = use backtest.initial_equity as the static base
+    daily_halt_loss: float = 0.0   # 0 = off; flatten + halt for the UTC day at this intraday loss vs day-open equity
+    static_floor_loss: float = 0.0  # 0 = off; flatten + permanently stop at this loss vs initial_balance
+
+
+@dataclass
 class RiskConfig:
     stop_atr_mult: float = 2.0          # initial stop distance in ATRs
     target_r_multiples: tuple = (1.0, 2.0, 3.0)
@@ -74,6 +108,8 @@ class RiskConfig:
     heat_brake_lookback: int = 42       # trailing bars for the realized-loss window (~1 week on 4h)
     # ── auto-withdraw / profit harvesting (off by default) ──
     auto_withdraw: AutoWithdrawConfig = field(default_factory=AutoWithdrawConfig)
+    # ── FTMO-style mechanical loss guard (off by default) ──
+    daily_brake: DailyBrakeConfig = field(default_factory=DailyBrakeConfig)
 
 
 # ── TCA: Transaction Cost Analysis (Almgren-Chriss market-impact model) ──────

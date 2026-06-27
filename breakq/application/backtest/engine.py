@@ -214,6 +214,34 @@ class Backtester:
         eq_vals: list[float] = []
         dropped = 0
 
+        # ── FTMO-style mechanical loss guard (off by default) ────────────────
+        # A tail backstop that flattens the book + halts entries before a daily
+        # or static loss line is touched.  Evaluated on each marked bar using
+        # only that bar's equity (no future bars => no-lookahead preserved).
+        db = cfg.risk.daily_brake
+        brake_on = db.enabled and (db.daily_halt_loss > 0 or db.static_floor_loss > 0)
+        brake_base = db.initial_balance or cfg.backtest.initial_equity
+        current_day = None            # UTC day currently in progress
+        day_open_equity = cfg.backtest.initial_equity
+        halted_today = False          # daily brake tripped: no new entries this UTC day
+        stopped = False               # static floor tripped: no new entries for the rest of the run
+        brake_halt_days = 0
+        brake_stopped = False
+
+        def _flatten(when):
+            """Force-close every open position at *when*'s bar (taker exit)."""
+            for fsym, fpos in list(portfolio.positions.items()):
+                ref = last_price.get(fsym, fpos.entry_price)
+                fd = sd.get(fsym)
+                cur_bar = fd.bar(fd.pos[when]) if (fd is not None and when in fd.pos) else None
+                px, imp = self.sim.exit_fill(fpos, ref, cur_bar, fpos.qty, liquidity="taker")
+                trade = portfolio.close_partial(
+                    fpos, fpos.qty, px, self.sim.fee(fpos.qty * px), when, "daily_brake", imp)
+                if trade:
+                    governor.record_exit(when, trade.pnl)
+                    if fpos.signal_id:
+                        self.ledger.write(build_terminal_update(fpos.signal_id, fpos, trade))
+
         for ts in timeline:
             for sym, d in sd.items():
                 i = d.pos.get(ts)
@@ -226,7 +254,8 @@ class Backtester:
                     heat_ok, heat_reason = governor.allow(sig, ts, portfolio.positions, equity_now)
                     if (sym not in portfolio.positions
                             and len(portfolio.positions) < cfg.risk.max_open_positions
-                            and heat_ok):
+                            and heat_ok
+                            and not stopped and not halted_today):
                         pos = self.sim.open_from_signal(portfolio, sig, bar.open, ts, equity_now, bar)
                         if pos is None:
                             # HOOK 2: BLOCKED_SIZING
@@ -243,8 +272,11 @@ class Backtester:
                                 equity_now, cfg.execution, ts,
                             ))
                     else:
-                        # HOOK 2: BLOCKED (duplicate / position limit / portfolio heat)
-                        if sym in portfolio.positions:
+                        # HOOK 2: BLOCKED (brake / duplicate / position limit / portfolio heat)
+                        if stopped or halted_today:
+                            state, reason = "BLOCKED_BRAKE", (
+                                "static_floor_stop" if stopped else "daily_brake_halt")
+                        elif sym in portfolio.positions:
                             state, reason = "BLOCKED_DUPLICATE", "symbol_in_positions"
                         elif len(portfolio.positions) >= cfg.risk.max_open_positions:
                             state, reason = "BLOCKED_LIMIT", "max_positions_reached"
@@ -283,6 +315,38 @@ class Backtester:
                 last_price[sym] = bar.close
 
             eq_vals.append(portfolio.equity(last_price))
+
+            # ── FTMO mechanical loss guard: evaluate on the freshly marked bar ──
+            if brake_on:
+                day = ts.floor("D")
+                if day != current_day:
+                    # New UTC day: the equity carried in is the prior bar's close.
+                    current_day = day
+                    day_open_equity = eq_vals[-2] if len(eq_vals) >= 2 else cfg.backtest.initial_equity
+                    halted_today = False
+                equity_now = eq_vals[-1]
+                if (not stopped and db.static_floor_loss > 0
+                        and equity_now <= brake_base * (1.0 - db.static_floor_loss)):
+                    _flatten(ts)
+                    eq_vals[-1] = portfolio.equity(last_price)
+                    stopped = True
+                    brake_stopped = True
+                elif (not stopped and not halted_today and db.daily_halt_loss > 0
+                        and equity_now <= day_open_equity * (1.0 - db.daily_halt_loss)):
+                    _flatten(ts)
+                    eq_vals[-1] = portfolio.equity(last_price)
+                    halted_today = True
+                    brake_halt_days += 1
+
+            if stopped or halted_today:
+                # Brake is active: drop any signals fired this bar (no new entries).
+                for sig in events.get(ts, []):
+                    self.ledger.write(build_blocked_update(
+                        sig.signal_id, "BLOCKED_BRAKE",
+                        "static_floor_stop" if stopped else "daily_brake_halt", ts,
+                    ))
+                    dropped += 1
+                continue
 
             for sig in sorted(events.get(ts, []), key=lambda s: -s.score):
                 if sig.symbol in portfolio.positions or sig.symbol in pending:
@@ -336,6 +400,10 @@ class Backtester:
             metrics["auto_withdraw_base_capital"] = self.auto_withdraw.base_capital
             metrics["auto_withdraw_total_harvested"] = round(total_withdrawn, 2)
             metrics["auto_withdraw_sweep_count"] = len(portfolio.withdrawals)
+        if brake_on:
+            metrics["daily_brake_enabled"] = True
+            metrics["daily_brake_halt_days"] = brake_halt_days
+            metrics["daily_brake_stopped"] = brake_stopped
         return BacktestResult(
             equity=equity, trades=portfolio.trades, metrics=metrics,
             signals_total=n_signals, signals_dropped=dropped,
