@@ -1,0 +1,116 @@
+# ============================================================================
+# live-trading.yaml — REAL-CAPITAL live trading on Binance USD-M perpetuals.
+#
+# This drives `breakq live`.  It pairs the validated, low-drawdown CONSERVATIVE
+# breakout edge (the same signal pipeline the backtest/QSIM/WFO-CV certified)
+# with the live execution control plane (`live:` block).
+#
+#   SAFETY MODEL — off and safe by default:
+#     * `breakq live`                  -> DRY-RUN against an in-memory exchange
+#                                         (no order ever leaves the machine).
+#     * `breakq live --live`           -> TESTNET (real orders, fake money).
+#     * `breakq live --live --mainnet --confirm-live`
+#                                      -> REAL CAPITAL, and ONLY if
+#                                         `live.confirm_live: true` is ALSO set
+#                                         below.  Three independent locks.
+#
+#   Credentials are read from the ENVIRONMENT, never from this file:
+#     export BREAKQ_BINANCE_KEY=...      (futures trade permission; NO withdrawal)
+#     export BREAKQ_BINANCE_SECRET=...   (and IP-whitelist the key)
+#
+#   Before real capital, walk the runbook in docs/live-trading.md:
+#   dry-run -> testnet soak -> tiny-size mainnet -> scale.  Re-validate the edge
+#   with `breakq robustness --config config/live-trading.yaml` first.
+# ============================================================================
+
+risk:
+  stop_atr_mult: 2.0
+  target_r_multiples: [2.0, 3.5, 5.0]   # TP1 / (mid) / final — the live bracket uses TP1 + final
+  risk_per_trade: 0.015                 # fraction of equity risked per trade
+  max_position_pct: 1.00                # notional cap as a fraction of equity (futures: pre-leverage)
+  max_open_positions: 6                 # validated diversification plateau
+  min_score: 55.0
+  allow_short: true
+  # correlation-aware heat governor (crash-tail protection)
+  max_portfolio_heat: 0.05
+  corr_lookback: 30
+  heat_brake_loss: 0.075
+  heat_brake_lookback: 42
+  auto_withdraw:
+    enabled: false
+  # FTMO-style mechanical loss guard — now driven on the broker's REAL account
+  # equity by the live trader (the SAME LossGuard the backtest validates).  These
+  # are a hard tail backstop, not a return lever; tune to your account's limits.
+  daily_brake:
+    enabled: true
+    daily_halt_loss: 0.04      # flatten + halt for the UTC day at -4% intraday
+    static_floor_loss: 0.09    # flatten + permanent stop at -9% from the initial balance
+
+execution:
+  commission_bps: 4.0          # Binance USD-M taker fee ~0.04%
+  tp1_fraction: 0.5            # scale half off at the first target (reduce-only)
+  trail_atr_mult: 2.5          # chandelier trail tightens the SERVER-SIDE stop after TP1
+  exit_at_final_target: true
+  futures:
+    enabled: true
+    leverage: 2.0              # de-levered; keep liquidation far from the protective stop
+    maintenance_margin_rate: 0.005
+    funding_rate: 0.0
+    funding_interval_hours: 8.0
+
+# ── LIVE EXECUTION CONTROL PLANE ────────────────────────────────────────────
+live:
+  enabled: true
+  broker: binance_futures
+  # --- safety locks (all three required for real capital) ---
+  dry_run: true                # MASTER SWITCH: true = in-memory exchange, no real orders.
+  testnet: true                # when live, default to the testnet venue
+  confirm_live: false          # must be true (AND --confirm-live, AND --mainnet) for real capital
+  # --- credentials (env var NAMES, not values) ---
+  broker_api_key_env: BREAKQ_BINANCE_KEY
+  broker_api_secret_env: BREAKQ_BINANCE_SECRET
+  quote_asset: USDT
+  leverage: 2                  # account leverage set per symbol on start
+  # --- venue plumbing ---
+  recv_window: 5000
+  request_timeout: 10.0
+  max_retries: 3
+  weight_limit: 2400
+  dry_run_equity: 10000.0      # starting equity for the dry-run in-memory exchange
+  # --- lifecycle ---
+  poll_seconds: 0              # 0 => use scan.poll_seconds
+  reconcile_on_start: true     # adopt/clean exchange state before the first cycle
+  trail_enabled: true          # ratchet the server-side stop (chandelier)
+  protect_orphans: true        # arm an emergency stop on any untracked live position
+  # --- operational risk guardrails (pre-trade, ON TOP of strategy sizing) ---
+  max_open_positions: 0        # 0 => use risk.max_open_positions
+  max_position_notional: 0.0   # absolute per-position notional cap (0 => risk.max_position_pct)
+  max_gross_exposure: 3.0      # cap Σ|notional| / equity across the whole book
+  min_free_margin_frac: 0.05   # refuse new entries below 5% of equity free
+  max_consecutive_errors: 5    # halt (and safety-flatten) after this many back-to-back failures
+  kill_switch_file: ""         # set a path; `touch` it to flatten everything and halt
+
+scan:
+  provider: binance_futures    # USD-M perpetual klines (fapi) — same venue as execution
+  symbols: [BTCUSDT, ETHUSDT, SOLUSDT, BNBUSDT, ADAUSDT, DOGEUSDT, AVAXUSDT, LINKUSDT, DOTUSDT]
+  timeframe: 4h
+  lookback_bars: 420           # >= 210 for the EMA-200 trend filter
+  poll_seconds: 300            # one cycle per 5 min (the 4h bar closes drive entries)
+  cooldown_bars: 12
+
+backtest:
+  initial_equity: 10000.0      # the static base for the loss guard's floor
+  bars: 13000
+
+paths:
+  db_path: data/breakq.db      # live state (managed positions, loss-guard stop, order audit)
+  cache_dir: .cache
+
+alerts:
+  console: true
+  jsonl: true
+  webhook_url: ""              # optional: Discord/Slack webhook for fills/errors
+
+strategies:
+  breakout:
+    enabled: true

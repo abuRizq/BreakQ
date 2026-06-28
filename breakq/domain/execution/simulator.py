@@ -222,6 +222,16 @@ class ExecutionSimulator:
         )
         return ref * (1.0 - s * q.slippage_bps / 1e4), q.impact_bps
 
+    def close_full(self, portfolio: Portfolio, pos: Position, ref: float,
+                   bar: "BarView | None", ts, reason: str) -> Trade | None:
+        """Force-close the *entire* position at ``ref`` as a taker exit (spread +
+        impact) and book it with the standard taker fee — the shared kernel
+        behind the loss-guard flatten and the end-of-data liquidation.  Returns
+        the resulting Trade (or None if nothing was closed)."""
+        px, imp = self.exit_fill(pos, ref, bar, pos.qty, liquidity="taker")
+        return portfolio.close_partial(
+            pos, pos.qty, px, self.fee(pos.qty * px), ts, reason, imp)
+
     # ── futures: funding + liquidation ──────────────────────────────────────
     def accrue_funding(self, portfolio: Portfolio, pos: Position, bar: "BarView") -> float:
         """Settle perpetual funding for every whole funding interval elapsed

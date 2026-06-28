@@ -76,7 +76,10 @@ class DailyBrakeConfig:
     validated metrics essentially unchanged -- it is a tail backstop, not a
     return lever.  The PRIMARY loss control is still position sizing (the heat
     cap bounds the worst single-bar correlated loss; full-history max-drawdown
-    upper-bounds loss-from-initial).  Used identically by the backtest engine.
+    upper-bounds loss-from-initial).  The decision logic lives in the shared
+    ``domain.risk.LossGuard``, driven identically by the backtest engine AND the
+    live paper trader, so a funded account gets the protection the book is
+    validated against (a permanent static-floor stop persists across restarts).
     """
     enabled: bool = False
     initial_balance: float = 0.0   # 0 = use backtest.initial_equity as the static base
@@ -197,6 +200,53 @@ class ExecutionConfig:
     exit_at_final_target: bool = True   # take remainder off at last R target
     tca: TCAConfig = field(default_factory=TCAConfig)
     futures: FuturesConfig = field(default_factory=FuturesConfig)
+
+
+@dataclass
+class LiveConfig:
+    """Live (real-capital) trading control plane.
+
+    Engaged only by ``breakq live`` and **off + safe by default**: a fresh config
+    runs in ``dry_run`` against a deterministic in-memory exchange (no order ever
+    leaves the machine), on ``testnet`` if it ever does, and refuses to touch a
+    real-capital venue unless BOTH ``dry_run=false`` and ``confirm_live=true`` are
+    set *and* the operator passes the CLI's explicit live confirmation.  Credentials
+    are read from the environment by name — never stored in a YAML file.
+
+    Beyond the venue plumbing this owns the *operational* guardrails that protect
+    real money: gross-exposure and per-position notional caps applied *before* an
+    order is sent, a file-based kill switch that flattens and halts, and a
+    consecutive-error circuit breaker.  The strategy-level FTMO loss lines remain
+    ``risk.daily_brake`` (the shared ``LossGuard``), now driven off the broker's
+    real account equity.
+    """
+    enabled: bool = False
+    # ── venue ──
+    broker: str = "binance_futures"
+    testnet: bool = True
+    dry_run: bool = True               # route orders to the in-memory exchange
+    confirm_live: bool = False         # must be true (with --confirm-live) for real capital
+    broker_api_key_env: str = "BREAKQ_BINANCE_KEY"      # env var holding the API key
+    broker_api_secret_env: str = "BREAKQ_BINANCE_SECRET"
+    quote_asset: str = "USDT"
+    leverage: int = 3                  # account leverage set per symbol on start
+    recv_window: int = 5000
+    request_timeout: float = 10.0
+    max_retries: int = 3
+    weight_limit: int = 2400
+    dry_run_equity: float = 10_000.0   # starting equity for the dry-run FakeBroker
+    # ── lifecycle ──
+    poll_seconds: int = 0              # 0 => fall back to scan.poll_seconds
+    reconcile_on_start: bool = True    # adopt/clean exchange state before the first cycle
+    trail_enabled: bool = True         # ratchet the server-side stop (chandelier)
+    protect_orphans: bool = True       # arm a protective stop on an untracked live position
+    # ── operational risk guardrails (pre-trade, in addition to the strategy risk) ──
+    max_open_positions: int = 0        # 0 => use risk.max_open_positions
+    max_position_notional: float = 0.0 # absolute cap per new position (0 => risk.max_position_pct)
+    max_gross_exposure: float = 0.0    # cap Σ|notional| / equity across the book (0 => off)
+    min_free_margin_frac: float = 0.05 # refuse new entries below this fraction of equity free
+    max_consecutive_errors: int = 5    # halt after this many back-to-back cycle failures
+    kill_switch_file: str = ""         # if this path exists: flatten everything and halt
 
 
 @dataclass
@@ -554,6 +604,7 @@ class RobustnessConfig:
 class EngineConfig:
     risk: RiskConfig = field(default_factory=RiskConfig)
     execution: ExecutionConfig = field(default_factory=ExecutionConfig)
+    live: LiveConfig = field(default_factory=LiveConfig)
     scan: ScanConfig = field(default_factory=ScanConfig)
     backtest: BacktestConfig = field(default_factory=BacktestConfig)
     paths: PathsConfig = field(default_factory=PathsConfig)

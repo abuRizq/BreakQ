@@ -34,6 +34,9 @@ from breakq.infrastructure.data import (
     YahooProvider,
 )
 from breakq.application.scanning import PaperTrader, Scanner
+from breakq.application.live import LiveTrader
+from breakq.infrastructure.broker import build_broker
+from breakq.domain.execution.orders import BrokerError
 from breakq.infrastructure.fundamentals import FundamentalFilter, base_asset
 from breakq.infrastructure.ledger.writer import LedgerWriter, NullLedgerWriter
 from breakq.domain.signals import REGISTRY
@@ -306,6 +309,122 @@ def cmd_paper(cfg: EngineConfig, args) -> int:
         console.print("\n[dim]stopped (positions persisted).[/dim]")
     finally:
         ledger.close()
+    return 0
+
+
+def _resolve_dry_run(cfg: EngineConfig, args) -> bool:
+    """Resolve the dry-run flag: safe default True; --live opts into real orders,
+    --dry-run forces simulation.  --testnet/--mainnet override the venue."""
+    dry_run = cfg.live.dry_run
+    if getattr(args, "live", False):
+        dry_run = False
+    if getattr(args, "dry_run", False):
+        dry_run = True
+    cfg.live.dry_run = dry_run
+    if getattr(args, "testnet", None) is True:
+        cfg.live.testnet = True
+    if getattr(args, "mainnet", False):
+        cfg.live.testnet = False
+    return dry_run
+
+
+def _build_live_broker(cfg: EngineConfig, args, dry_run: bool):
+    """Construct the broker and enforce the real-capital confirmation gate.
+
+    The gate is checked BEFORE constructing the real adapter, so an unconfirmed
+    mainnet attempt never even opens a network connection.
+    """
+    real_capital = (not dry_run) and cfg.live.broker.startswith("binance") \
+        and not cfg.live.testnet
+    if real_capital and not (cfg.live.confirm_live and getattr(args, "confirm_live", False)):
+        raise SystemExit(
+            "REFUSING to trade REAL CAPITAL: set live.confirm_live: true in the "
+            "config AND pass --confirm-live on the command line. (Use --dry-run "
+            "or --testnet to practise safely first.)"
+        )
+    try:
+        broker = build_broker(cfg, dry_run=dry_run, console=console)
+    except BrokerError as exc:
+        raise SystemExit(f"broker init failed: {exc}") from exc
+    if getattr(broker, "is_live", False):
+        console.print("[bold red on white] REAL CAPITAL MODE [/bold red on white] "
+                      "orders will be sent to a live exchange account.")
+    return broker
+
+
+def _live_mode_label(cfg: EngineConfig, dry_run: bool, broker) -> str:
+    if dry_run:
+        return "DRY-RUN (in-memory exchange, no real orders)"
+    return "TESTNET" if cfg.live.testnet else "LIVE — REAL CAPITAL"
+
+
+def cmd_live(cfg: EngineConfig, args) -> int:
+    """Live trading: scan -> reconcile -> protect -> enter, against a broker.
+
+    Defaults to DRY-RUN against a deterministic in-memory exchange (no order
+    leaves the machine).  --live engages the configured venue (testnet unless
+    --mainnet), and real-capital trading additionally requires the explicit
+    confirmation gate.
+    """
+    dry_run = _resolve_dry_run(cfg, args)
+    broker = _build_live_broker(cfg, args, dry_run)
+    ledger = _make_ledger(cfg, "live")
+    scanner = _build_scanner(cfg, ledger=ledger)
+    trader = LiveTrader(scanner, broker, cfg, store=scanner.store,
+                        console=console, ledger=ledger, dry_run=dry_run)
+    console.print(
+        f"[bold]Live trader[/bold] [{_live_mode_label(cfg, dry_run, broker)}] — "
+        f"{len(cfg.scan.symbols)} symbols on {cfg.scan.timeframe}, "
+        f"broker={broker.name}. Ctrl+C to stop."
+    )
+    try:
+        trader.preflight()
+        trader.run(poll_seconds=args.poll, once=args.once)
+    except KeyboardInterrupt:
+        console.print("\n[dim]stopped (positions + protective orders remain on the "
+                      "exchange; use `breakq flatten` to close).[/dim]")
+    finally:
+        ledger.close()
+        if scanner.store is not None:
+            scanner.store.close()
+    return 0
+
+
+def cmd_flatten(cfg: EngineConfig, args) -> int:
+    """Emergency: cancel all orders and market-close every open position."""
+    dry_run = _resolve_dry_run(cfg, args)
+    broker = _build_live_broker(cfg, args, dry_run)
+    ledger = _make_ledger(cfg, "live")
+    scanner = _build_scanner(cfg, ledger=ledger)
+    trader = LiveTrader(scanner, broker, cfg, store=scanner.store,
+                        console=console, ledger=ledger, dry_run=dry_run)
+    console.print(f"[bold red]FLATTEN[/bold red] [{_live_mode_label(cfg, dry_run, broker)}]")
+    try:
+        trader.flatten_all()
+        console.print("[bold]flatten complete[/bold] — book is flat.")
+    finally:
+        ledger.close()
+        if scanner.store is not None:
+            scanner.store.close()
+    return 0
+
+
+def cmd_reconcile(cfg: EngineConfig, args) -> int:
+    """Reconcile engine state with the exchange: re-arm any naked stop, cancel
+    stale orders, and report orphan positions (no new entries)."""
+    dry_run = _resolve_dry_run(cfg, args)
+    broker = _build_live_broker(cfg, args, dry_run)
+    ledger = _make_ledger(cfg, "live")
+    scanner = _build_scanner(cfg, ledger=ledger)
+    trader = LiveTrader(scanner, broker, cfg, store=scanner.store,
+                        console=console, ledger=ledger, dry_run=dry_run)
+    try:
+        report = trader.reconcile_once()
+        console.print(f"[bold]reconcile[/bold] {report}")
+    finally:
+        ledger.close()
+        if scanner.store is not None:
+            scanner.store.close()
     return 0
 
 
@@ -816,6 +935,22 @@ def cmd_news(cfg: EngineConfig, args) -> int:
 
 
 # ---------------------------------------------------------------- argparse
+def _add_live_flags(p: argparse.ArgumentParser) -> None:
+    """Flags shared by the broker-facing commands (live / flatten / reconcile)."""
+    g = p.add_mutually_exclusive_group()
+    g.add_argument("--live", action="store_true",
+                   help="engage the real broker (default is DRY-RUN, no real orders)")
+    g.add_argument("--dry-run", action="store_true", dest="dry_run",
+                   help="force dry-run against the in-memory exchange")
+    venue = p.add_mutually_exclusive_group()
+    venue.add_argument("--testnet", action="store_true", default=None,
+                       help="use the exchange testnet (default for live)")
+    venue.add_argument("--mainnet", action="store_true",
+                       help="use the production exchange (REAL CAPITAL)")
+    p.add_argument("--confirm-live", action="store_true", dest="confirm_live",
+                   help="required, with live.confirm_live=true, to trade REAL CAPITAL")
+
+
 def _add_common(p: argparse.ArgumentParser) -> None:
     p.add_argument("--config", help="YAML config file (see config/default.yaml)")
     p.add_argument("--provider",
@@ -853,6 +988,21 @@ def main(argv: list[str] | None = None) -> int:
     p_paper.add_argument("--poll", type=int, help="seconds between cycles")
     p_paper.add_argument("--once", action="store_true")
     p_paper.add_argument("--equity", type=float, help="reset paper equity to this amount")
+
+    p_live = sub.add_parser(
+        "live", help="LIVE trading via a broker (dry-run by default; real orders need --live)")
+    _add_common(p_live)
+    _add_live_flags(p_live)
+    p_live.add_argument("--poll", type=int, help="seconds between cycles")
+    p_live.add_argument("--once", action="store_true")
+
+    p_flat = sub.add_parser("flatten", help="emergency: cancel all orders + close all positions")
+    _add_common(p_flat)
+    _add_live_flags(p_flat)
+
+    p_rec = sub.add_parser("reconcile", help="reconcile engine state with the exchange (re-arm stops, clean orders)")
+    _add_common(p_rec)
+    _add_live_flags(p_rec)
 
     p_bt = sub.add_parser("backtest", help="historical simulation")
     _add_common(p_bt)
@@ -938,6 +1088,7 @@ def main(argv: list[str] | None = None) -> int:
     _apply_set_overrides(cfg, args)
 
     handlers = {"scan": cmd_scan, "run": cmd_run, "paper": cmd_paper,
+                "live": cmd_live, "flatten": cmd_flatten, "reconcile": cmd_reconcile,
                 "backtest": cmd_backtest, "qsim": cmd_qsim, "fitness": cmd_fitness,
                 "wfocv": cmd_wfocv, "robustness": cmd_robustness, "news": cmd_news}
     try:

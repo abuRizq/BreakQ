@@ -15,6 +15,9 @@ import pandas as pd
 
 if TYPE_CHECKING:
     from breakq.domain.models import Position, Signal, Trade
+    from breakq.domain.execution.orders import (
+        AccountSnapshot, OrderReport, OrderRequest, SymbolFilters,
+    )
 
 
 class DataError(Exception):
@@ -78,6 +81,63 @@ class SignalStorePort(Protocol):
     def kv_set(self, key: str, value: str) -> None: ...
     def kv_get(self, key: str, default: str | None = None) -> str | None: ...
     def close(self) -> None: ...
+
+
+class Broker:
+    """The live-trading execution port: place/cancel/query REAL orders against a
+    venue.  Concrete adapters (``infrastructure.broker.binance_futures`` for the
+    real USD-M exchange, ``infrastructure.broker.fake`` for a deterministic
+    in-memory exchange used by dry-run + tests) implement this surface.
+
+    Contract every adapter MUST honour so the OMS/LiveTrader can rely on it:
+
+      * Methods raise ``BrokerError`` subclasses, never a raw ``requests`` /
+        transport exception.  ``TransientBrokerError`` is retryable; ``AuthError``
+        / ``OrderRejected`` are not (the adapter owns its own retry/backoff so the
+        application layer sees a single resolved outcome).
+      * ``place_order`` is **idempotent on ``client_order_id``** — re-sending a
+        request that already exists returns the existing order rather than
+        creating a second one (the safety net behind at-least-once delivery).
+      * ``account_snapshot`` is the single source of truth for equity/positions;
+        the LiveTrader reconciles to it every cycle.
+    """
+
+    #: A human label for logs / the dry-run banner ("binance_futures", "fake").
+    name: str = "broker"
+    #: True for an adapter that moves REAL capital (gates the confirmation prompt).
+    is_live: bool = False
+
+    def server_time_ms(self) -> int:
+        """Exchange server time in epoch milliseconds (for clock-skew checks)."""
+        raise NotImplementedError
+
+    def exchange_filters(self, symbol: str) -> "SymbolFilters":
+        """The lot-size / tick-size / min-notional trading rules for *symbol*."""
+        raise NotImplementedError
+
+    def set_leverage(self, symbol: str, leverage: int) -> None:
+        """Set account leverage for *symbol* (no-op if already set)."""
+        raise NotImplementedError
+
+    def account_snapshot(self) -> "AccountSnapshot":
+        """Collateral, equity, open positions and resting orders, atomically."""
+        raise NotImplementedError
+
+    def open_orders(self, symbol: Optional[str] = None) -> list["OrderReport"]:
+        """All resting (open) orders, optionally filtered to one symbol."""
+        raise NotImplementedError
+
+    def place_order(self, req: "OrderRequest") -> "OrderReport":
+        """Submit one order (idempotent on ``req.client_order_id``)."""
+        raise NotImplementedError
+
+    def cancel_order(self, symbol: str, client_order_id: str) -> "OrderReport":
+        """Cancel one resting order by its client id (already-gone is not fatal)."""
+        raise NotImplementedError
+
+    def cancel_all(self, symbol: str) -> None:
+        """Cancel every resting order for *symbol* (OCO cleanup / flatten)."""
+        raise NotImplementedError
 
 
 class FundamentalGate(Protocol):

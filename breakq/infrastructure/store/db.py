@@ -33,6 +33,17 @@ CREATE TABLE IF NOT EXISTS positions (
     symbol TEXT PRIMARY KEY,
     data TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS orders (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    client_order_id TEXT,
+    exchange_order_id TEXT,
+    symbol TEXT, side TEXT, type TEXT, role TEXT, status TEXT,
+    qty REAL, executed_qty REAL, avg_price REAL, stop_price REAL,
+    reduce_only INTEGER, close_position INTEGER,
+    signal_id TEXT, mode TEXT,
+    created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_orders_cid ON orders(client_order_id);
 CREATE TABLE IF NOT EXISTS kv (
     key TEXT PRIMARY KEY,
     value TEXT
@@ -106,6 +117,37 @@ class SignalStore:
     def load_positions(self) -> list[Position]:
         cur = self.conn.execute("SELECT data FROM positions")
         return [Position.from_dict(json.loads(row[0])) for row in cur.fetchall()]
+
+    # -- live order audit trail ------------------------------------------
+    def record_order(self, report, *, role: str = "", signal_id: str = "",
+                     mode: str = "live") -> None:
+        """Append-only audit record of a placed/updated live order.  This is the
+        forensic trail for a real-capital account — every order the engine sent,
+        with its venue id and resolved status, recoverable after any crash."""
+        self.conn.execute(
+            "INSERT INTO orders (client_order_id, exchange_order_id, symbol, side,"
+            " type, role, status, qty, executed_qty, avg_price, stop_price,"
+            " reduce_only, close_position, signal_id, mode, created_at)"
+            " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            (
+                report.client_order_id, report.exchange_order_id, report.symbol,
+                report.side.value, report.type.value,
+                getattr(report.role, "value", role), report.status.value,
+                report.orig_qty, report.executed_qty, report.avg_price,
+                report.stop_price, int(report.reduce_only),
+                int(report.close_position), signal_id, mode, _now_iso(),
+            ),
+        )
+        self.conn.commit()
+
+    def recent_orders(self, limit: int = 50) -> list[dict]:
+        cur = self.conn.execute(
+            "SELECT client_order_id, symbol, side, type, role, status, qty,"
+            " avg_price, signal_id, mode, created_at FROM orders"
+            " ORDER BY id DESC LIMIT ?", (limit,),
+        )
+        cols = [c[0] for c in cur.description]
+        return [dict(zip(cols, row)) for row in cur.fetchall()]
 
     def kv_set(self, key: str, value: str) -> None:
         self.conn.execute(
