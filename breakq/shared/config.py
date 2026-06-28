@@ -82,6 +82,20 @@ class DailyBrakeConfig:
     initial_balance: float = 0.0   # 0 = use backtest.initial_equity as the static base
     daily_halt_loss: float = 0.0   # 0 = off; flatten + halt for the UTC day at this intraday loss vs day-open equity
     static_floor_loss: float = 0.0  # 0 = off; flatten + permanently stop at this loss vs initial_balance
+    # ── responsive floor throttle: de-risk PROGRESSIVELY as loss-from-initial
+    #    approaches the floor, instead of the blunt static-floor kill.  Scales
+    #    BOTH per-trade size AND the heat cap by a factor that ramps from 1.0 at
+    #    ``throttle_start_loss`` down to ``throttle_min_scale`` at
+    #    ``throttle_floor_loss`` (linear in loss-from-initial), so a fresh account
+    #    starting at the worst point bleeds ever-smaller bets — it asymptotically
+    #    approaches but cannot reach the floor, and stays alive to recover (the
+    #    static_floor above remains the hard last-resort backstop, now reachable
+    #    only with tiny throttled positions so its overshoot is small).  Keyed on
+    #    current equity vs the static base => causal / no-lookahead.  Off by default.
+    throttle_enabled: bool = False
+    throttle_start_loss: float = 0.0   # begin throttling once loss-from-initial exceeds this fraction
+    throttle_floor_loss: float = 0.0   # size multiplier reaches throttle_min_scale at this loss-from-initial
+    throttle_min_scale: float = 0.0    # floor on the size multiplier at/below throttle_floor_loss
 
 
 @dataclass

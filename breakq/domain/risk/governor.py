@@ -103,9 +103,15 @@ class PortfolioGovernor:
         lo = i - self.brake_lookback
         return sum(p for (j, p) in self._realized if lo <= j <= i)
 
-    def allow(self, sig, ts, positions: dict, equity: float) -> tuple[bool, str]:
+    def allow(self, sig, ts, positions: dict, equity: float,
+              scale: float = 1.0) -> tuple[bool, str]:
         """Admit `sig` only if it keeps effective heat within the cap AND the
-        portfolio is not inside a fast synchronized drawdown."""
+        portfolio is not inside a fast synchronized drawdown.
+
+        *scale* (default 1.0 => unchanged) is the floor-throttle's de-risking
+        factor: it shrinks BOTH the heat cap and the candidate's own risk weight,
+        so as a fresh account nears the loss-from-initial floor it admits fewer /
+        smaller concurrent positions in lockstep with the throttled sizing."""
         if not self.enabled:
             return True, ""
         i = self._pos.get(pd.Timestamp(ts))
@@ -116,12 +122,13 @@ class PortfolioGovernor:
             if loss < -self.brake_loss * equity:
                 return False, f"heat_brake:{loss/equity:.3f}"
         if self.heat_on:
+            cap = self.cap * scale
             syms = list(positions.keys()) + [sig.symbol]
             signs = [positions[s].sign for s in positions] + [sig.sign]
             weights = [positions[s].initial_qty * positions[s].risk_per_unit / equity
                        for s in positions]
-            weights.append(self.risk_per_trade)
+            weights.append(self.risk_per_trade * scale)
             h = self.effective_heat(syms, signs, weights, i)
-            if h > self.cap + 1e-12:
-                return False, f"portfolio_heat:{h:.4f}>{self.cap:.4f}"
+            if h > cap + 1e-12:
+                return False, f"portfolio_heat:{h:.4f}>{cap:.4f}"
         return True, ""

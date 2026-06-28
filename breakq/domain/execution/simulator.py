@@ -101,15 +101,19 @@ class ExecutionSimulator:
     # ── entry ────────────────────────────────────────────────────────────────
     def open_from_signal(self, portfolio: Portfolio, sig: Signal,
                          ref_price: float, ts, equity: float,
-                         bar: "BarView | None" = None) -> Position | None:
+                         bar: "BarView | None" = None,
+                         scale: float = 1.0) -> Position | None:
         """Open a position from a signal at ref_price (next bar's open in a
         backtest) with adverse slippage. Returns None if it cannot be sized.
 
         When TCA is enabled (and the entry ``bar`` is available) the fill suffers
-        the dynamic taker market-impact model and may be capacity-reduced."""
+        the dynamic taker market-impact model and may be capacity-reduced.
+
+        *scale* (default 1.0) is the floor-throttle's de-risking multiplier applied
+        to position size (see ``risk.daily_brake.throttle_*``)."""
         s = sig.sign
         if not self.tca_cfg.enabled or bar is None:
-            return self._open_static(portfolio, sig, ref_price, ts, equity)
+            return self._open_static(portfolio, sig, ref_price, ts, equity, scale)
 
         # ── TCA entry: provisional size at the baseline taker spread ──
         base_bps = float(self.tca_cfg.taker_spread_bps)
@@ -118,7 +122,7 @@ class ExecutionSimulator:
             return None
         if s * (prov_fill - sig.stop) <= 0:   # a gap put the open beyond the stop
             return None
-        qty = position_size(equity, prov_fill, sig.stop, self.risk)
+        qty = position_size(equity, prov_fill, sig.stop, self.risk, scale)
         if qty <= 0:
             return None
 
@@ -162,7 +166,8 @@ class ExecutionSimulator:
         return pos
 
     def _open_static(self, portfolio: Portfolio, sig: Signal,
-                     ref_price: float, ts, equity: float) -> Position | None:
+                     ref_price: float, ts, equity: float,
+                     scale: float = 1.0) -> Position | None:
         """Legacy static-slippage entry (TCA disabled) — unchanged behaviour."""
         s = sig.sign
         fill = ref_price * (1.0 + s * self.slip)
@@ -171,7 +176,7 @@ class ExecutionSimulator:
         # a gap can put the open beyond the stop; the setup is void
         if s * (fill - sig.stop) <= 0:
             return None
-        qty = position_size(equity, fill, sig.stop, self.risk)
+        qty = position_size(equity, fill, sig.stop, self.risk, scale)
         if self.fut_on:
             # symmetric margin cap (both legs limited by free collateral)
             qty = self._apply_margin_cap(portfolio, equity, fill, qty)

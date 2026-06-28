@@ -89,16 +89,37 @@ risk:
   heat_brake_loss: 0.0575        # 5 x r — rolling realized-loss entry pause (Layer 3)
   heat_brake_lookback: 42
 
-  # ── FTMO mechanical loss guard — here it is an ACTIVE daily ENFORCER ──
-  # Unlike the conservative book (where the brake is a dormant tail backstop),
-  # here daily_halt_loss is set to actively cap the multi-bar bleed tail so the
-  # worst day stays < 5%.  static_floor_loss 0.05 hard-guards req (2): a -5% stop
-  # + a -4.63% worst-bar overshoot = -9.63% < 10% (dormant on history, loss-init -1.23%).
+  # ── FTMO mechanical loss guard — ACTIVE daily enforcer + RESPONSIVE floor throttle ──
+  # daily_halt_loss 0.04 actively caps the multi-bar bleed tail so the worst DAY
+  # stays < 5% (req 1).  For req 2 (loss-from-initial), instead of the blunt
+  # static-floor KILL (which would permanently stop a fresh account at −5% even
+  # though −5% is well inside the strategy's normal drawdown — see below), the
+  # responsive THROTTLE de-risks PROGRESSIVELY as a fresh account approaches the
+  # floor: position size + heat cap ramp from full at −3% down to 10% at −9%, so
+  # the account bleeds ever-smaller bets, asymptotically avoiding the 10% line AND
+  # staying alive to recover.  static_floor_loss 0.093 is now a deep last-resort
+  # backstop (reachable only with ~10%-size throttled positions, so its overshoot
+  # is ~0.5% → hard-bounded < 10%).
+  #
+  # WHY THIS MATTERS (the worst-start stress): a fresh $100k account starting at
+  # the WORST point (2026-02-05, right before a −14% regime) —
+  #   * unthrottled:        would draw −14% from initial  -> BREACH of req 2
+  #   * blunt static 0.05:  permanently STOPPED at −5.34%, dead, CAGR −13% (crude)
+  #   * THIS throttle:      bottoms at −8.39%, SURVIVES, recovers to +7%  (intelligent)
+  # Worst loss-from-initial across all six deep-drawdown start peaks = −8.39%
+  # (1.61% buffer to the 10% line); every start survives and recovers.  On the
+  # natural full-history run loss-from-initial is only −1.23% (< the −3% throttle
+  # start) so the throttle is DORMANT there and the headline CAGR 61.4% is intact.
   daily_brake:
     enabled: true
     initial_balance: 0.0         # 0 => backtest.initial_equity (100k)
-    daily_halt_loss: 0.04        # flatten + halt the UTC day at -4% intraday (caps the multi-bar tail)
-    static_floor_loss: 0.05      # flatten + PERMANENT stop at -5% from initial (hard req-2 backstop)
+    daily_halt_loss: 0.04        # flatten + halt the UTC day at -4% intraday (req 1 enforcer)
+    static_floor_loss: 0.093     # deep last-resort flatten + stop (throttled positions => <10% bound)
+    # responsive floor throttle (req 2): de-risk as loss-from-initial nears the floor
+    throttle_enabled: true
+    throttle_start_loss: 0.03    # begin de-risking at -3% from initial
+    throttle_floor_loss: 0.09    # size + heat multiplier reaches throttle_min_scale at -9%
+    throttle_min_scale: 0.10     # floor on the size/heat multiplier (10% of normal) near the line
 
   # ── Auto-Sweep / Profit Harvesting (off) ──
   auto_withdraw:

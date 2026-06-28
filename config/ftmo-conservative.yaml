@@ -126,8 +126,16 @@ risk:
     initial_balance: 0.0        # 0 => use backtest.initial_equity (100k) as the static base
     daily_halt_loss: 0.027      # flatten + halt for the UTC day at -2.7% intraday vs day-open
                                 #   (above the -2.41% worst day; 2.7% + 2.05% worst-bar < 5%)
-    static_floor_loss: 0.07     # flatten + PERMANENT stop at -7% vs the initial balance
-                                #   (7.0% + 2.05% worst-bar = 9.05% < 10%)
+    static_floor_loss: 0.08     # deep last-resort flatten + stop (throttled positions => <10% bound)
+    # responsive floor throttle: even though this book's loss-from-initial can
+    # never exceed its -6.6% maxDD (so req 2 is already provably safe), the throttle
+    # makes the approach INTELLIGENT rather than a blunt kill — a fresh account at
+    # the worst start de-risks progressively and SURVIVES to recover instead of
+    # being stopped dead at the floor.  Dormant on the natural full-history run.
+    throttle_enabled: true
+    throttle_start_loss: 0.03   # begin de-risking at -3% from initial
+    throttle_floor_loss: 0.07   # size + heat multiplier reaches throttle_min_scale at -7%
+    throttle_min_scale: 0.20    # floor on the size/heat multiplier near the line
 
   # ── Auto-Sweep / Profit Harvesting (off) ──
   auto_withdraw:

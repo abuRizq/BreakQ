@@ -113,3 +113,58 @@ def test_brake_is_deterministic():
     assert a.equity.iloc[-1] == b.equity.iloc[-1]
     assert len(a.trades) == len(b.trades)
     assert a.metrics["daily_brake_halt_days"] == b.metrics["daily_brake_halt_days"]
+
+
+# ── responsive floor throttle ────────────────────────────────────────────────
+
+def test_throttle_off_is_inert():
+    """throttle_enabled defaults off; enabling it with an unreachable start band
+    leaves the unguarded run bit-for-bit unchanged."""
+    base = _run()
+    cfg = EngineConfig()
+    assert cfg.risk.daily_brake.throttle_enabled is False
+    guarded = _run(brake={"throttle_enabled": True, "throttle_start_loss": 0.99,
+                          "throttle_floor_loss": 1.0, "throttle_min_scale": 0.1})
+    assert (guarded.equity.values == base.equity.values).all()
+    assert len(guarded.trades) == len(base.trades)
+
+
+def test_throttle_shrinks_the_drawdown_and_survives():
+    """seed 23 @ risk 0.08 draws ~-21% from initial unguarded.  The responsive
+    throttle (de-risk from -3% down to 10% size at -10%) must make the worst
+    loss-from-initial SHALLOWER, and — unlike the blunt static floor — leave the
+    account alive (not permanently stopped) so it can recover."""
+    base = _run()
+    init = base.equity.iloc[0]
+    base_loss = (init - base.equity.min()) / init
+    assert base_loss > 0.15  # the unguarded scenario is genuinely deep
+
+    g = _run(brake={
+        "throttle_enabled": True, "throttle_start_loss": 0.03,
+        "throttle_floor_loss": 0.10, "throttle_min_scale": 0.10,
+        # a deep backstop the throttle should keep us away from
+        "static_floor_loss": 0.13,
+    })
+    g_loss = (init - g.equity.min()) / init
+    # the throttle meaningfully cut the worst loss-from-initial ...
+    assert g_loss < base_loss - 0.03
+    # ... and the account was NOT permanently killed (it kept trading)
+    assert g.metrics["daily_brake_stopped"] is False
+    # accounting identity still holds with throttled sizing
+    assert g.equity.iloc[-1] == pytest.approx(
+        g.equity.iloc[0] + sum(t.pnl for t in g.trades), rel=1e-9)
+
+
+def test_throttle_reduces_position_sizes_when_underwater():
+    """With the throttle active and the account underwater, opened positions are
+    smaller than the unthrottled equivalents (the de-risking is real)."""
+    base = _run()
+    g = _run(brake={
+        "throttle_enabled": True, "throttle_start_loss": 0.0,  # throttle always biting
+        "throttle_floor_loss": 0.20, "throttle_min_scale": 0.10,
+        "static_floor_loss": 0.30,
+    })
+    # same signals, but throttled qty <= unthrottled qty on average
+    base_notional = sum(t.qty * t.entry_price for t in base.trades) / max(len(base.trades), 1)
+    g_notional = sum(t.qty * t.entry_price for t in g.trades) / max(len(g.trades), 1)
+    assert g_notional < base_notional

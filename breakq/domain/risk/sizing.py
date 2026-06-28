@@ -34,14 +34,18 @@ def round_to_step(qty: float, step: float) -> float:
     return qty
 
 
-def position_size(equity: float, entry: float, stop: float, risk_cfg) -> float:
+def position_size(equity: float, entry: float, stop: float, risk_cfg,
+                  scale: float = 1.0) -> float:
     """Fixed-fractional sizing: risk `risk_per_trade` of equity per trade,
     capped at `max_position_pct` of equity in notional, optionally rounded
-    down to `qty_step`."""
+    down to `qty_step`.
+
+    *scale* (default 1.0 => unchanged) multiplies BOTH the risk-based qty and the
+    notional cap — the responsive floor-throttle's de-risking factor."""
     per_unit = abs(float(entry) - float(stop))
     if per_unit <= 0 or equity <= 0 or entry <= 0:
         return 0.0
     qty = equity * float(risk_cfg.risk_per_trade) / per_unit
     max_qty = equity * float(risk_cfg.max_position_pct) / float(entry)
-    qty = min(qty, max_qty)
+    qty = scale * min(qty, max_qty)        # scale<=0 => qty<=0 => clamped below
     return max(round_to_step(qty, risk_cfg.qty_step), 0.0)

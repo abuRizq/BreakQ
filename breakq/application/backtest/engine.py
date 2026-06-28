@@ -221,6 +221,22 @@ class Backtester:
         db = cfg.risk.daily_brake
         brake_on = db.enabled and (db.daily_halt_loss > 0 or db.static_floor_loss > 0)
         brake_base = db.initial_balance or cfg.backtest.initial_equity
+        throttle_on = (db.throttle_enabled and db.throttle_floor_loss > db.throttle_start_loss)
+
+        def _throttle_scale(eq_now: float) -> float:
+            """Responsive floor-throttle: 1.0 above ``throttle_start_loss`` of
+            loss-from-initial, ramping linearly down to ``throttle_min_scale`` at
+            ``throttle_floor_loss``.  De-risks a fresh account as it nears the
+            static base floor (causal: uses only the current marked equity)."""
+            if not throttle_on or eq_now <= 0:
+                return 1.0
+            loss = (brake_base - eq_now) / brake_base
+            if loss <= db.throttle_start_loss:
+                return 1.0
+            if loss >= db.throttle_floor_loss:
+                return db.throttle_min_scale
+            frac = (db.throttle_floor_loss - loss) / (db.throttle_floor_loss - db.throttle_start_loss)
+            return db.throttle_min_scale + (1.0 - db.throttle_min_scale) * frac
         current_day = None            # UTC day currently in progress
         day_open_equity = cfg.backtest.initial_equity
         halted_today = False          # daily brake tripped: no new entries this UTC day
@@ -251,12 +267,13 @@ class Backtester:
                 if sym in pending:
                     sig = pending.pop(sym)
                     equity_now = portfolio.equity(last_price)
-                    heat_ok, heat_reason = governor.allow(sig, ts, portfolio.positions, equity_now)
+                    throttle = _throttle_scale(equity_now)
+                    heat_ok, heat_reason = governor.allow(sig, ts, portfolio.positions, equity_now, throttle)
                     if (sym not in portfolio.positions
                             and len(portfolio.positions) < cfg.risk.max_open_positions
                             and heat_ok
                             and not stopped and not halted_today):
-                        pos = self.sim.open_from_signal(portfolio, sig, bar.open, ts, equity_now, bar)
+                        pos = self.sim.open_from_signal(portfolio, sig, bar.open, ts, equity_now, bar, throttle)
                         if pos is None:
                             # HOOK 2: BLOCKED_SIZING
                             self.ledger.write(build_blocked_update(
