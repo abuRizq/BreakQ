@@ -79,6 +79,27 @@ infrastructure/broker/binance_futures.py BinanceFuturesBroker (real venue)
   signing with a synced clock + `recvWindow`, weight-aware rate limiting,
   retry-with-backoff on transient failures and **no retry** on business
   rejections, idempotent placement, and filter-correct decimal formatting.
+* **`infrastructure/broker/mt5.py`** — the **MetaTrader 5** client (FTMO and any
+  MT5 prop firm / broker). Same `Broker` port; translates the OMS's Binance-shaped
+  vocabulary onto MT5 (protective stop = SL *attached to the position*, sizing in
+  lots, NETTING-only, account-level leverage). See the dedicated
+  **[FTMO runbook](ftmo-runbook.md)**.
+
+---
+
+## Venues
+
+| Venue | Adapter | `live.broker` | `scan.provider` | Money path |
+|---|---|---|---|---|
+| Binance USD-M perps | `binance_futures.py` | `binance_futures` | `binance_futures` | testnet → mainnet |
+| **FTMO / MetaTrader 5** | `mt5.py` | `mt5` | `mt5` | demo (`--testnet`) → funded (`--mainnet`) |
+| dry-run (any) | `fake.py` | — | any | none (in-memory) |
+
+For FTMO use `config/ftmo-live.yaml` and follow **[`ftmo-runbook.md`](ftmo-runbook.md)**;
+the real-capital lock generalises to *any* venue (`not dry-run and not testnet`),
+and `--testnet` on MT5 means your FTMO **demo** account. The rest of this document
+(the cycle, server-side protection, reconciliation, guardrails) is venue-agnostic
+and applies identically.
 
 ---
 

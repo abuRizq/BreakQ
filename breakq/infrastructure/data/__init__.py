@@ -15,6 +15,7 @@ import pandas as pd
 import requests
 
 from .base import DataError, DataProvider
+from .mt5 import MT5Provider
 
 log = logging.getLogger(__name__)
 
@@ -316,6 +317,7 @@ __all__ = [
     "CachedProvider",
     "DataError",
     "DataProvider",
+    "MT5Provider",
     "SyntheticProvider",
     "YahooProvider",
 ]

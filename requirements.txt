@@ -4,3 +4,6 @@ requests>=2.31
 PyYAML>=6.0
 rich>=13.0
 pytest>=7.4
+# FTMO / MetaTrader 5 live venue (Windows-only; optional — only needed for
+# `breakq live --config config/ftmo-live.yaml` against an MT5 broker).
+MetaTrader5>=5.0.45 ; platform_system == "Windows"

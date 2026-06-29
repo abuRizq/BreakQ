@@ -31,6 +31,7 @@ from breakq.infrastructure.data import (
     BinanceProvider,
     CachedProvider,
     DataError,
+    MT5Provider,
     SyntheticProvider,
     YahooProvider,
 )
@@ -69,11 +70,13 @@ def make_provider(name: str, cfg: EngineConfig):
         return BinanceFuturesProvider()
     if name == "yahoo":
         return YahooProvider()
+    if name in ("mt5", "metatrader5", "ftmo"):
+        return MT5Provider()
     if name == "synthetic":
         return SyntheticProvider()
     raise SystemExit(
         f"unknown provider {name!r} "
-        "(choose binance | binance_futures | yahoo | synthetic)"
+        "(choose binance | binance_futures | mt5 | yahoo | synthetic)"
     )
 
 
@@ -335,8 +338,8 @@ def _build_live_broker(cfg: EngineConfig, args, dry_run: bool):
     The gate is checked BEFORE constructing the real adapter, so an unconfirmed
     mainnet attempt never even opens a network connection.
     """
-    real_capital = (not dry_run) and cfg.live.broker.startswith("binance") \
-        and not cfg.live.testnet
+    # Any venue moving real money (not dry-run, not testnet/demo) needs the locks.
+    real_capital = (not dry_run) and not cfg.live.testnet
     if real_capital and not (cfg.live.confirm_live and getattr(args, "confirm_live", False)):
         raise SystemExit(
             "REFUSING to trade REAL CAPITAL: set live.confirm_live: true in the "

@@ -231,6 +231,15 @@ class LiveConfig:
     quote_asset: str = "USDT"
     leverage: int = 3                  # account leverage set per symbol on start
     recv_window: int = 5000
+    # ── MetaTrader 5 venue (FTMO and any MT5 broker) ──
+    # The password is read from broker_api_secret_env (never stored here); leave
+    # login/server/path empty to attach to whatever account the running MT5
+    # terminal is already logged into (the simplest FTMO setup).
+    mt5_login: int = 0                 # MT5 account number (0 => use logged-in terminal)
+    mt5_server: str = ""               # MT5 server name, e.g. "FTMO-Demo" / "FTMO-Server"
+    mt5_terminal_path: str = ""        # path to terminal64.exe (blank => auto-detect)
+    mt5_magic: int = 990905            # EA magic number stamped on this engine's orders
+    mt5_deviation_points: int = 20     # max market-order slippage tolerance in points
     request_timeout: float = 10.0
     max_retries: int = 3
     weight_limit: int = 2400

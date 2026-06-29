@@ -4,6 +4,8 @@
     in-memory USD-M futures exchange used for dry-run and tests.
   * :class:`~breakq.infrastructure.broker.binance_futures.BinanceFuturesBroker`
     — the real signed Binance USD-M perpetual-futures trading client.
+  * :class:`~breakq.infrastructure.broker.mt5.MT5Broker` — the MetaTrader 5
+    venue (FTMO and any other MT5 prop firm / broker).
 """
 from __future__ import annotations
 
@@ -30,6 +32,10 @@ def build_broker(cfg, *, dry_run: bool):
     if venue in ("binance_futures", "binance-futures"):
         from .binance_futures import BinanceFuturesBroker
         return BinanceFuturesBroker.from_config(cfg)
+    if venue in ("mt5", "metatrader5", "ftmo"):
+        from .mt5 import MT5Broker
+        return MT5Broker.from_config(cfg)
     raise ValueError(
-        f"unknown live broker {venue!r} (choose binance_futures, or use --dry-run)"
+        f"unknown live broker {venue!r} "
+        "(choose binance_futures | mt5, or use --dry-run)"
     )

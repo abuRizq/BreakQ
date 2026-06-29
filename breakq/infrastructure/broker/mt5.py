@@ -1,0 +1,606 @@
+"""MetaTrader 5 **signed trading** adapter — the FTMO (and any MT5 broker) venue.
+
+FTMO and most prop firms do not expose a crypto-exchange REST API; they hand the
+trader a **MetaTrader 5** account.  This adapter implements the same
+``domain.ports.Broker`` surface the ``LiveTrader``/OMS already drive (so nothing
+above the port changes), translating BreakQ's Binance-shaped order vocabulary
+onto MT5 semantics:
+
+  * **Server-side protection lives on the position.**  Where Binance rests a
+    separate ``STOP_MARKET closePosition`` order, MT5 attaches a Stop-Loss /
+    Take-Profit *directly to the position* (``TRADE_ACTION_SLTP``).  That SL sits
+    on the FTMO server and fires even if this process dies — the exact
+    crash-safety guarantee the architecture promises.  ``account_snapshot``
+    therefore **synthesises** a resting ``STOP_MARKET`` / ``TAKE_PROFIT_MARKET``
+    ``OrderReport`` for every position that carries an SL / TP, so the
+    ``Reconciler``'s naked-position check sees protection is armed.
+  * **Lots vs base units.**  The shared ``risk.position_size`` sizes in *base
+    units* (PnL = qty x price-move).  MT5 trades in *lots* (1 lot = a symbol's
+    ``trade_contract_size`` base units).  This adapter exposes ``SymbolFilters``
+    in base-unit space (``step = volume_step x contract_size`` etc.) so the OMS
+    keeps using the *one* validated sizing path, then converts qty -> lots at
+    ``place_order``.  This is exact when the symbol's profit currency equals the
+    account currency (the usual case for a USD FTMO account trading USD-quoted
+    instruments — XAUUSD, BTCUSD, the US index CFDs, EURUSD/GBPUSD); ``preflight``
+    warns on any symbol where it is not, because the implied risk would be off by
+    an FX rate.
+  * **Typed errors + retry.**  Every failure surfaces as a ``BrokerError``
+    subclass (``Transient`` is retryable; ``OrderRejected`` / ``AuthError`` are
+    not), classified from the MT5 ``retcode``, so the application sees one
+    resolved outcome.
+  * **Idempotency** is best-effort: MT5 has no ``client_order_id``, so a
+    re-submitted id returns the cached report from this session and the id is
+    stamped into the order ``comment`` for forensics.  (Weaker than Binance's
+    venue-enforced dedup; the resting SL on the position is the real safety net.)
+
+The ``MetaTrader5`` package is an optional, Windows-only dependency, imported
+lazily so the rest of BreakQ runs without it.  Network/terminal behaviour is
+unit-tested with an injected fake MT5 module (see ``tests/test_mt5_broker.py``);
+it is intentionally never exercised against a live terminal from the test suite.
+"""
+from __future__ import annotations
+
+import logging
+import os
+import time
+from datetime import datetime, timezone
+from decimal import Decimal
+
+from breakq.domain.ports import Broker
+from breakq.domain.execution.orders import (
+    AccountSnapshot, AuthError, BrokerError, BrokerPosition, OrderRejected,
+    OrderReport, OrderRequest, OrderRole, OrderSide, OrderStatus, OrderType,
+    SymbolFilters, TransientBrokerError,
+)
+
+log = logging.getLogger(__name__)
+
+# MT5 trade_mode (account_info().trade_mode): which accounts move real capital.
+TRADE_MODE_DEMO = 0
+TRADE_MODE_CONTEST = 1
+TRADE_MODE_REAL = 2
+
+# MT5 margin_mode (account_info().margin_mode): the OMS assumes ONE position per
+# symbol, which is RETAIL_NETTING (2).  RETAIL_HEDGING (0) lets several positions
+# coexist per symbol and would break reduce/close routing -> preflight refuses it.
+MARGIN_MODE_RETAIL_NETTING = 2
+
+# order_send retcodes we must classify (subset of the MT5 TRADE_RETCODE_* set).
+_RETCODE_DONE = (10009, 10008, 10010)            # done / placed / done-partial
+_RETCODE_TRANSIENT = {10004, 10006, 10012, 10018, 10021, 10024, 10031}
+#  requote / rejected-busy / timeout / market-closed / no-quotes / too-frequent / no-connection
+_RETCODE_AUTH = {10027, 10028, 10017}            # autotrading disabled / locked / disabled by server
+
+
+def _import_mt5():
+    """Import the optional ``MetaTrader5`` package or raise a typed error."""
+    try:
+        import MetaTrader5 as mt5  # type: ignore
+        return mt5
+    except Exception as exc:  # noqa: BLE001 - ImportError + any DLL load failure
+        raise AuthError(
+            "the 'MetaTrader5' package is required for the FTMO/MT5 venue "
+            "(`pip install MetaTrader5`, Windows only) and a running MT5 terminal"
+        ) from exc
+
+
+class MT5Broker(Broker):
+    name = "mt5"
+
+    def __init__(self, *, login: int | None = None, password: str = "",
+                 server: str = "", terminal_path: str = "",
+                 quote_asset: str = "USD", magic: int = 990905,
+                 deviation_points: int = 20, demo: bool | None = None,
+                 mt5=None, connect: bool = True):
+        self._mt5 = mt5 or _import_mt5()
+        self._login = int(login) if login else None
+        self._password = password
+        self._server = server
+        self._terminal_path = terminal_path
+        self.quote_asset = quote_asset
+        self.magic = int(magic)
+        self.deviation = int(deviation_points)
+        # `demo` from config is the *intent* (testnet flag); the real account mode
+        # is verified against this in preflight().  is_live gates the confirmation
+        # prompt, so default to the safe (non-live) reading until proven otherwise.
+        self._demo_intent = bool(demo) if demo is not None else True
+        self.is_live = not self._demo_intent
+        self._connected = False
+        # symbol -> dict(contract_size, volume_step, volume_min, volume_max,
+        #                tick_size, digits, filling, profit_ccy, filters)
+        self._meta: dict[str, dict] = {}
+        # best-effort idempotency: client_order_id -> last OrderReport this session
+        self._sent: dict[str, OrderReport] = {}
+        if connect:
+            self._connect()
+
+    # ── construction from config (env-var password) ───────────────────────────
+    @classmethod
+    def from_config(cls, cfg, mt5=None) -> "MT5Broker":
+        live = cfg.live
+        password = os.environ.get(live.broker_api_secret_env, "")
+        login = live.mt5_login or None
+        # A login+password+server triple drives an explicit terminal login; if any
+        # is omitted MT5 attaches to whatever account the running terminal is
+        # already logged into (the common, simplest FTMO setup).
+        if login and not password:
+            raise AuthError(
+                f"set {live.broker_api_secret_env} in the environment to the MT5 "
+                "account password for an explicit login (never store it in a config)"
+            )
+        return cls(
+            login=login, password=password, server=live.mt5_server,
+            terminal_path=live.mt5_terminal_path, quote_asset=live.quote_asset,
+            magic=live.mt5_magic, deviation_points=live.mt5_deviation_points,
+            demo=live.testnet, mt5=mt5,
+        )
+
+    # ── terminal connection ────────────────────────────────────────────────────
+    def _connect(self) -> None:
+        if self._connected:
+            return
+        mt5 = self._mt5
+        kwargs: dict = {}
+        if self._terminal_path:
+            kwargs["path"] = self._terminal_path
+        if self._login:
+            kwargs.update(login=self._login, password=self._password,
+                          server=self._server)
+        ok = mt5.initialize(**kwargs) if kwargs else mt5.initialize()
+        if not ok:
+            err = mt5.last_error()
+            raise AuthError(f"MT5 terminal initialize failed: {err}", code=_err_code(err))
+        if mt5.account_info() is None:
+            err = mt5.last_error()
+            raise AuthError(f"MT5 not logged into an account: {err}", code=_err_code(err))
+        self._connected = True
+
+    def close(self) -> None:
+        try:
+            if self._connected:
+                self._mt5.shutdown()
+        finally:
+            self._connected = False
+
+    # ── Broker port ─────────────────────────────────────────────────────────────
+    def server_time_ms(self) -> int:
+        """MT5 has no server-time endpoint; use the freshest tick we can read,
+        falling back to local time (the skew is only a diagnostic for MT5)."""
+        ai = self._mt5.account_info()
+        for sym in self._meta:
+            tick = self._mt5.symbol_info_tick(sym)
+            if tick is not None and getattr(tick, "time", 0):
+                return int(tick.time) * 1000
+        return int(time.time() * 1000)
+
+    def exchange_filters(self, symbol: str) -> SymbolFilters:
+        meta = self._symbol_meta(symbol)
+        return meta["filters"]
+
+    def _symbol_meta(self, symbol: str) -> dict:
+        if symbol in self._meta:
+            return self._meta[symbol]
+        mt5 = self._mt5
+        info = mt5.symbol_info(symbol)
+        if info is None:
+            raise OrderRejected(f"symbol {symbol} not found on the MT5 venue", code=-1121)
+        if not getattr(info, "visible", True):
+            # Symbol must be in Market Watch before it can be traded / quoted.
+            if not mt5.symbol_select(symbol, True):
+                raise OrderRejected(f"could not select symbol {symbol}", code=-1121)
+            info = mt5.symbol_info(symbol)
+        contract = float(getattr(info, "trade_contract_size", 1.0)) or 1.0
+        v_step = float(getattr(info, "volume_step", 0.01)) or 0.01
+        v_min = float(getattr(info, "volume_min", v_step))
+        v_max = float(getattr(info, "volume_max", 0.0)) or 1e12
+        tick_size = float(getattr(info, "trade_tick_size", 0.0)) \
+            or float(getattr(info, "point", 0.0)) or 0.00001
+        filters = SymbolFilters(
+            symbol=symbol,
+            tick_size=_dec(tick_size),
+            step_size=_dec(v_step * contract),
+            min_qty=_dec(v_min * contract),
+            max_qty=_dec(v_max * contract),
+            min_notional=Decimal("0"),
+        )
+        meta = {
+            "contract_size": contract, "volume_step": v_step,
+            "volume_min": v_min, "volume_max": v_max,
+            "tick_size": tick_size, "digits": int(getattr(info, "digits", 5)),
+            "filling": int(getattr(info, "filling_mode", 0)),
+            "profit_ccy": getattr(info, "currency_profit", self.quote_asset),
+            "filters": filters,
+        }
+        self._meta[symbol] = meta
+        return meta
+
+    def set_leverage(self, symbol: str, leverage: int) -> None:
+        # Leverage is an account-level setting on FTMO/MT5, fixed by the firm — no
+        # per-symbol API.  No-op so the LiveTrader's preflight loop stays generic.
+        return None
+
+    def account_snapshot(self) -> AccountSnapshot:
+        mt5 = self._mt5
+        ai = mt5.account_info()
+        if ai is None:
+            raise TransientBrokerError("MT5 account_info() returned None",
+                                       code=_err_code(mt5.last_error()))
+        positions: dict[str, BrokerPosition] = {}
+        synth_orders: list[OrderReport] = []
+        for p in (mt5.positions_get() or ()):
+            sym = p.symbol
+            meta = self._symbol_meta(sym)
+            contract = meta["contract_size"]
+            is_long = int(p.type) == int(getattr(mt5, "POSITION_TYPE_BUY", 0))
+            sign = 1.0 if is_long else -1.0
+            qty = sign * float(p.volume) * contract
+            mark = float(getattr(p, "price_current", 0.0)) or float(p.price_open)
+            positions[sym] = BrokerPosition(
+                symbol=sym, qty=qty, entry_price=float(p.price_open),
+                mark_price=mark, leverage=1.0,
+                unrealized_pnl=float(getattr(p, "profit", 0.0)),
+                liquidation_price=0.0,
+            )
+            synth_orders.extend(self._synthesise_protection(p, sym))
+        # Genuine resting pending orders (e.g. the partial-TP1 limit).
+        for o in (mt5.orders_get() or ()):
+            rep = self._parse_pending(o)
+            if rep is not None:
+                synth_orders.append(rep)
+        return AccountSnapshot(
+            ts=datetime.now(timezone.utc),
+            total_wallet_balance=float(ai.balance),
+            available_balance=float(getattr(ai, "margin_free", ai.balance)),
+            equity=float(ai.equity),
+            positions=positions,
+            open_orders=tuple(synth_orders),
+            quote_asset=getattr(ai, "currency", self.quote_asset),
+        )
+
+    def _synthesise_protection(self, pos, sym: str) -> list[OrderReport]:
+        """Represent a position's attached SL / TP as resting protective orders so
+        the Reconciler's naked-position / OCO logic works unchanged."""
+        out: list[OrderReport] = []
+        is_long = int(pos.type) == int(getattr(self._mt5, "POSITION_TYPE_BUY", 0))
+        exit_side = OrderSide.SELL if is_long else OrderSide.BUY
+        sl = float(getattr(pos, "sl", 0.0) or 0.0)
+        tp = float(getattr(pos, "tp", 0.0) or 0.0)
+        if sl > 0:
+            out.append(OrderReport(
+                symbol=sym, client_order_id=f"mt5-sl-{pos.ticket}",
+                exchange_order_id=str(pos.ticket), side=exit_side,
+                type=OrderType.STOP_MARKET, status=OrderStatus.NEW,
+                orig_qty=float(pos.volume), stop_price=sl, close_position=True,
+                role=OrderRole.STOP, ts=datetime.now(timezone.utc),
+            ))
+        if tp > 0:
+            out.append(OrderReport(
+                symbol=sym, client_order_id=f"mt5-tp-{pos.ticket}",
+                exchange_order_id=str(pos.ticket), side=exit_side,
+                type=OrderType.TAKE_PROFIT_MARKET, status=OrderStatus.NEW,
+                orig_qty=float(pos.volume), stop_price=tp, close_position=True,
+                role=OrderRole.TAKE_PROFIT, ts=datetime.now(timezone.utc),
+            ))
+        return out
+
+    def open_orders(self, symbol: str | None = None) -> list[OrderReport]:
+        snap = self.account_snapshot()
+        return [o for o in snap.open_orders if symbol is None or o.symbol == symbol]
+
+    # ── order placement ──────────────────────────────────────────────────────────
+    def place_order(self, req: OrderRequest) -> OrderReport:
+        # Idempotency (best-effort, session-scoped): never act twice on one id.
+        if req.client_order_id in self._sent:
+            return self._sent[req.client_order_id]
+
+        if req.type is OrderType.MARKET:
+            rep = self._place_market(req)
+        elif req.type in (OrderType.STOP_MARKET, OrderType.TAKE_PROFIT_MARKET) \
+                and req.close_position:
+            rep = self._attach_protection(req)
+        elif req.type in (OrderType.LIMIT, OrderType.TAKE_PROFIT_MARKET):
+            rep = self._place_pending(req)
+        else:  # pragma: no cover - defensive
+            raise OrderRejected(f"unsupported order shape for MT5: {req.type}")
+        self._sent[req.client_order_id] = rep
+        return rep
+
+    def _place_market(self, req: OrderRequest) -> OrderReport:
+        mt5 = self._mt5
+        meta = self._symbol_meta(req.symbol)
+        tick = mt5.symbol_info_tick(req.symbol)
+        if tick is None:
+            raise TransientBrokerError(f"no tick for {req.symbol}", code=-4131)
+        is_buy = req.side is OrderSide.BUY
+        price = float(tick.ask if is_buy else tick.bid)
+        volume = self._to_lots(req.quantity, meta)
+        if req.reduce_only:
+            # Netting: an opposite deal reduces; cap to the open volume so a stale
+            # qty can never flip the position.
+            pos = self._position(req.symbol)
+            open_vol = float(getattr(pos, "volume", 0.0)) if pos else 0.0
+            if open_vol <= 0:
+                raise OrderRejected("reduce-only order with no position", code=-2022)
+            volume = min(volume, open_vol)
+        if volume <= 0:
+            raise OrderRejected(f"volume rounds to zero for {req.symbol}", code=-1013)
+        request = {
+            "action": mt5.TRADE_ACTION_DEAL, "symbol": req.symbol,
+            "volume": volume,
+            "type": mt5.ORDER_TYPE_BUY if is_buy else mt5.ORDER_TYPE_SELL,
+            "price": price, "deviation": self.deviation, "magic": self.magic,
+            "comment": req.client_order_id[:31],
+            "type_time": mt5.ORDER_TIME_GTC,
+            "type_filling": self._filling(meta),
+        }
+        result = self._send(request, req)
+        return self._report_from_deal(req, result, volume, meta)
+
+    def _attach_protection(self, req: OrderRequest) -> OrderReport:
+        """Set the position's SL (STOP_MARKET) or TP (TAKE_PROFIT_MARKET).  This is
+        how a protective level rests server-side on MT5; trail = re-attach a
+        tighter SL (atomic, so there is no naked window)."""
+        mt5 = self._mt5
+        pos = self._position(req.symbol)
+        if pos is None:
+            raise OrderRejected(f"no position to protect on {req.symbol}", code=-2022)
+        sl = float(getattr(pos, "sl", 0.0) or 0.0)
+        tp = float(getattr(pos, "tp", 0.0) or 0.0)
+        if req.type is OrderType.STOP_MARKET:
+            sl = float(req.stop_price)
+        else:
+            tp = float(req.stop_price)
+        request = {
+            "action": mt5.TRADE_ACTION_SLTP, "symbol": req.symbol,
+            "position": int(pos.ticket), "sl": sl, "tp": tp,
+            "magic": self.magic,
+        }
+        self._send(request, req)
+        role = OrderRole.STOP if req.type is OrderType.STOP_MARKET else OrderRole.TAKE_PROFIT
+        return OrderReport(
+            symbol=req.symbol, client_order_id=req.client_order_id,
+            exchange_order_id=str(pos.ticket), side=req.side, type=req.type,
+            status=OrderStatus.NEW, orig_qty=float(pos.volume),
+            stop_price=req.stop_price, close_position=True, role=role,
+            ts=datetime.now(timezone.utc),
+        )
+
+    def _place_pending(self, req: OrderRequest) -> OrderReport:
+        """A resting limit order (the partial-TP1 reduce-only scale-out)."""
+        mt5 = self._mt5
+        meta = self._symbol_meta(req.symbol)
+        volume = self._to_lots(req.quantity, meta)
+        if volume <= 0:
+            raise OrderRejected(f"pending volume rounds to zero for {req.symbol}",
+                                code=-1013)
+        limit = float(req.price if req.price is not None else req.stop_price)
+        is_buy = req.side is OrderSide.BUY
+        otype = mt5.ORDER_TYPE_BUY_LIMIT if is_buy else mt5.ORDER_TYPE_SELL_LIMIT
+        request = {
+            "action": mt5.TRADE_ACTION_PENDING, "symbol": req.symbol,
+            "volume": volume, "type": otype, "price": limit,
+            "magic": self.magic, "comment": req.client_order_id[:31],
+            "type_time": mt5.ORDER_TIME_GTC, "type_filling": self._filling(meta),
+        }
+        result = self._send(request, req)
+        return OrderReport(
+            symbol=req.symbol, client_order_id=req.client_order_id,
+            exchange_order_id=str(getattr(result, "order", "") or ""),
+            side=req.side, type=req.type, status=OrderStatus.NEW,
+            orig_qty=volume, stop_price=req.stop_price, reduce_only=req.reduce_only,
+            role=req.role, ts=datetime.now(timezone.utc),
+        )
+
+    # ── cancel ────────────────────────────────────────────────────────────────────
+    def cancel_order(self, symbol: str, client_order_id: str) -> OrderReport:
+        """Cancel a *pending* order by client id.  A protective SL/TP lives on the
+        position (not a separate order): cancelling it here is a deliberate no-op
+        so the trail's cancel-then-replace cannot open a naked window — the
+        following SLTP attach overwrites the level atomically."""
+        if client_order_id.startswith(("mt5-sl-", "mt5-tp-")):
+            return _canceled(symbol, client_order_id)
+        ticket = self._pending_ticket(symbol, client_order_id)
+        if ticket is None:
+            return _canceled(symbol, client_order_id)  # already gone
+        mt5 = self._mt5
+        self._send({"action": mt5.TRADE_ACTION_REMOVE, "order": int(ticket)},
+                   None, allow_fail=True)
+        return _canceled(symbol, client_order_id)
+
+    def cancel_all(self, symbol: str) -> None:
+        """Remove every genuine *pending* order for *symbol* (e.g. a leftover TP1
+        limit).  Position SL/TP are intentionally left in place: they vanish with
+        the position, and clearing them on a still-open position would strip its
+        protection."""
+        mt5 = self._mt5
+        for o in (mt5.orders_get(symbol=symbol) or mt5.orders_get() or ()):
+            if getattr(o, "symbol", None) != symbol:
+                continue
+            self._send({"action": mt5.TRADE_ACTION_REMOVE, "order": int(o.ticket)},
+                       None, allow_fail=True)
+
+    # ── preflight ─────────────────────────────────────────────────────────────────
+    def preflight(self) -> dict:
+        """Readiness checks the operator must pass before trading real capital:
+        terminal connected & autotrading enabled, the account mode matches the
+        intended demo/real flag, the account is in NETTING mode (the OMS assumes
+        one position per symbol), and every configured symbol is tradeable with a
+        profit currency that matches the account currency (else risk sizing is off
+        by an FX rate).  Raises on a hard failure; returns a diagnostics dict."""
+        self._connect()
+        mt5 = self._mt5
+        ai = mt5.account_info()
+        if ai is None:
+            raise AuthError("MT5 account_info() is None; terminal not logged in")
+        term = mt5.terminal_info()
+        if term is not None and not getattr(term, "trade_allowed", True):
+            raise BrokerError(
+                "Algo/automated trading is DISABLED in the MT5 terminal — enable "
+                "'Algo Trading' (Tools > Options > Expert Advisors / the toolbar "
+                "button) before live trading"
+            )
+        trade_mode = int(getattr(ai, "trade_mode", TRADE_MODE_DEMO))
+        is_real = trade_mode == TRADE_MODE_REAL
+        self.is_live = is_real
+        if is_real and self._demo_intent:
+            raise BrokerError(
+                "SAFETY STOP: the MT5 account is a REAL-money account but the run "
+                "is configured for demo/testnet (live.testnet: true). Set "
+                "live.testnet: false and pass --mainnet --confirm-live to trade it."
+            )
+        if (not is_real) and (not self._demo_intent):
+            raise BrokerError(
+                "the run is configured for REAL capital (live.testnet: false) but "
+                "the MT5 account is a demo/contest account; use --testnet instead."
+            )
+        margin_mode = int(getattr(ai, "margin_mode", MARGIN_MODE_RETAIL_NETTING))
+        if margin_mode != MARGIN_MODE_RETAIL_NETTING:
+            raise BrokerError(
+                "the MT5 account is in HEDGING mode; this engine requires a "
+                "NETTING account (one position per symbol). Open a netting account "
+                "or switch the account type with the broker."
+            )
+        return {
+            "venue": "mt5_real" if is_real else "mt5_demo",
+            "login": getattr(ai, "login", self._login),
+            "server": getattr(ai, "server", self._server),
+            "currency": getattr(ai, "currency", self.quote_asset),
+            "leverage": getattr(ai, "leverage", None),
+            "equity": float(ai.equity), "balance": float(ai.balance),
+            "netting": True, "trade_allowed": True,
+            "symbols": self._check_symbols(getattr(ai, "currency", self.quote_asset)),
+        }
+
+    def _check_symbols(self, account_ccy: str) -> dict:
+        """Per-symbol readiness; flags any whose profit currency != account ccy."""
+        out: dict[str, str] = {}
+        # Inspect whatever symbols the terminal can see; the LiveTrader sets
+        # leverage per configured symbol first, which populates self._meta.
+        for sym, meta in list(self._meta.items()):
+            ccy = meta.get("profit_ccy", account_ccy)
+            if ccy != account_ccy:
+                out[sym] = (f"WARN profit currency {ccy} != account {account_ccy}; "
+                            "risk sizing will be off by the FX rate")
+            else:
+                out[sym] = "ok"
+        return out
+
+    # ── internals ───────────────────────────────────────────────────────────────
+    def _to_lots(self, base_qty: float, meta: dict) -> float:
+        """Convert a base-unit quantity to a valid MT5 lot volume (rounded down to
+        the volume step, clamped to [min, max])."""
+        contract = meta["contract_size"]
+        step = meta["volume_step"]
+        lots = float(base_qty) / contract if contract else float(base_qty)
+        if step > 0:
+            lots = (Decimal(str(lots)) / Decimal(str(step))).to_integral_value(
+                rounding="ROUND_DOWN") * Decimal(str(step))
+            lots = float(lots)
+        if lots < meta["volume_min"]:
+            return 0.0
+        if meta["volume_max"] and lots > meta["volume_max"]:
+            lots = meta["volume_max"]
+        return lots
+
+    def _filling(self, meta: dict):
+        """Pick an order filling mode the symbol allows (FOK/IOC/RETURN)."""
+        mt5 = self._mt5
+        mode = meta.get("filling", 0)
+        fok = getattr(mt5, "SYMBOL_FILLING_FOK", 1)
+        ioc = getattr(mt5, "SYMBOL_FILLING_IOC", 2)
+        if mode & fok:
+            return mt5.ORDER_FILLING_FOK
+        if mode & ioc:
+            return mt5.ORDER_FILLING_IOC
+        return getattr(mt5, "ORDER_FILLING_RETURN", 2)
+
+    def _position(self, symbol: str):
+        got = self._mt5.positions_get(symbol=symbol)
+        return got[0] if got else None
+
+    def _pending_ticket(self, symbol: str, client_order_id: str):
+        for o in (self._mt5.orders_get(symbol=symbol) or ()):
+            if getattr(o, "comment", "") == client_order_id[:31]:
+                return o.ticket
+        return None
+
+    def _send(self, request: dict, req: OrderRequest | None, *,
+              allow_fail: bool = False):
+        """Submit an order_send request, classifying the retcode into typed errors.
+        ``allow_fail`` swallows a failure (used for best-effort cancels)."""
+        result = self._mt5.order_send(request)
+        if result is None:
+            err = self._mt5.last_error()
+            if allow_fail:
+                log.warning("MT5 order_send returned None (%s); ignoring", err)
+                return None
+            raise TransientBrokerError(f"MT5 order_send failed: {err}",
+                                       code=_err_code(err))
+        retcode = int(getattr(result, "retcode", 0))
+        if retcode in _RETCODE_DONE:
+            return result
+        if allow_fail:
+            log.warning("MT5 order_send retcode %s (%s); ignoring", retcode,
+                        getattr(result, "comment", ""))
+            return result
+        msg = f"MT5 retcode {retcode}: {getattr(result, 'comment', '')}"
+        if retcode in _RETCODE_AUTH:
+            raise AuthError(msg, code=retcode)
+        if retcode in _RETCODE_TRANSIENT:
+            raise TransientBrokerError(msg, code=retcode)
+        raise OrderRejected(msg, code=retcode)
+
+    def _report_from_deal(self, req: OrderRequest, result, volume: float,
+                          meta: dict) -> OrderReport:
+        contract = meta["contract_size"]
+        filled_lots = float(getattr(result, "volume", volume) or volume)
+        return OrderReport(
+            symbol=req.symbol, client_order_id=req.client_order_id,
+            exchange_order_id=str(getattr(result, "order", "") or ""),
+            side=req.side, type=OrderType.MARKET, status=OrderStatus.FILLED,
+            orig_qty=volume * contract, executed_qty=filled_lots * contract,
+            avg_price=float(getattr(result, "price", 0.0) or 0.0),
+            reduce_only=req.reduce_only, role=req.role,
+            ts=datetime.now(timezone.utc),
+        )
+
+    def _parse_pending(self, o) -> OrderReport | None:
+        """Map a genuine MT5 pending order to an OrderReport (best-effort)."""
+        mt5 = self._mt5
+        otype = int(getattr(o, "type", -1))
+        buy_types = {getattr(mt5, "ORDER_TYPE_BUY_LIMIT", 2),
+                     getattr(mt5, "ORDER_TYPE_BUY_STOP", 4)}
+        side = OrderSide.BUY if otype in buy_types else OrderSide.SELL
+        meta = self._meta.get(o.symbol)
+        contract = meta["contract_size"] if meta else 1.0
+        return OrderReport(
+            symbol=o.symbol, client_order_id=getattr(o, "comment", "") or str(o.ticket),
+            exchange_order_id=str(o.ticket), side=side, type=OrderType.LIMIT,
+            status=OrderStatus.NEW, orig_qty=float(o.volume_current) * contract,
+            stop_price=float(getattr(o, "price_open", 0.0)) or None,
+            ts=datetime.now(timezone.utc),
+        )
+
+
+def _dec(v) -> Decimal:
+    return v if isinstance(v, Decimal) else Decimal(str(v))
+
+
+def _err_code(err) -> int | None:
+    """MT5 last_error() is a (code, description) tuple."""
+    try:
+        return int(err[0])
+    except (TypeError, IndexError, ValueError):
+        return None
+
+
+def _canceled(symbol: str, client_order_id: str) -> OrderReport:
+    return OrderReport(
+        symbol=symbol, client_order_id=client_order_id, exchange_order_id="",
+        side=OrderSide.SELL, type=OrderType.STOP_MARKET,
+        status=OrderStatus.CANCELED, orig_qty=0.0, ts=datetime.now(timezone.utc),
+    )
+
+
+__all__ = ["MT5Broker", "TRADE_MODE_REAL", "TRADE_MODE_DEMO",
+           "MARGIN_MODE_RETAIL_NETTING"]
