@@ -139,6 +139,15 @@ class Broker:
         """Cancel every resting order for *symbol* (OCO cleanup / flatten)."""
         raise NotImplementedError
 
+    def settle_marks(self, prices: dict) -> list["OrderReport"]:
+        """Advance a *simulated* exchange with new ``{symbol: mark}`` prices,
+        firing any resting orders the moves trigger, and return the resulting
+        fills.  A real venue settles its own marks, so the default is a no-op
+        returning no fills; only the in-memory dry-run broker overrides it.  This
+        keeps the LiveTrader free of any ``if dry_run`` broker-type special case.
+        """
+        return []
+
 
 class FundamentalGate(Protocol):
     """Pre-trade fundamental/news gate (event blackout + sentiment veto).

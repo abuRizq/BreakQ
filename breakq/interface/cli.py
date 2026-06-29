@@ -12,6 +12,7 @@ import argparse
 import json
 import logging
 import sys
+from contextlib import contextmanager
 from datetime import datetime, timezone
 
 from rich.console import Console
@@ -343,7 +344,7 @@ def _build_live_broker(cfg: EngineConfig, args, dry_run: bool):
             "or --testnet to practise safely first.)"
         )
     try:
-        broker = build_broker(cfg, dry_run=dry_run, console=console)
+        broker = build_broker(cfg, dry_run=dry_run)
     except BrokerError as exc:
         raise SystemExit(f"broker init failed: {exc}") from exc
     if getattr(broker, "is_live", False):
@@ -352,10 +353,31 @@ def _build_live_broker(cfg: EngineConfig, args, dry_run: bool):
     return broker
 
 
-def _live_mode_label(cfg: EngineConfig, dry_run: bool, broker) -> str:
+def _live_mode_label(cfg: EngineConfig, dry_run: bool) -> str:
     if dry_run:
         return "DRY-RUN (in-memory exchange, no real orders)"
     return "TESTNET" if cfg.live.testnet else "LIVE — REAL CAPITAL"
+
+
+@contextmanager
+def _live_trader(cfg: EngineConfig, args):
+    """Build the live trader (broker + ledger + scanner) and guarantee teardown.
+
+    Shared by `live`, `flatten` and `reconcile` so the safety-critical store/ledger
+    close runs identically for all three.  Yields ``(trader, dry_run)``.
+    """
+    dry_run = _resolve_dry_run(cfg, args)
+    broker = _build_live_broker(cfg, args, dry_run)
+    ledger = _make_ledger(cfg, "live")
+    scanner = _build_scanner(cfg, ledger=ledger)
+    trader = LiveTrader(scanner, broker, cfg, store=scanner.store,
+                        console=console, ledger=ledger, dry_run=dry_run)
+    try:
+        yield trader, dry_run
+    finally:
+        ledger.close()
+        if scanner.store is not None:
+            scanner.store.close()
 
 
 def cmd_live(cfg: EngineConfig, args) -> int:
@@ -366,65 +388,36 @@ def cmd_live(cfg: EngineConfig, args) -> int:
     --mainnet), and real-capital trading additionally requires the explicit
     confirmation gate.
     """
-    dry_run = _resolve_dry_run(cfg, args)
-    broker = _build_live_broker(cfg, args, dry_run)
-    ledger = _make_ledger(cfg, "live")
-    scanner = _build_scanner(cfg, ledger=ledger)
-    trader = LiveTrader(scanner, broker, cfg, store=scanner.store,
-                        console=console, ledger=ledger, dry_run=dry_run)
-    console.print(
-        f"[bold]Live trader[/bold] [{_live_mode_label(cfg, dry_run, broker)}] — "
-        f"{len(cfg.scan.symbols)} symbols on {cfg.scan.timeframe}, "
-        f"broker={broker.name}. Ctrl+C to stop."
-    )
-    try:
-        trader.preflight()
-        trader.run(poll_seconds=args.poll, once=args.once)
-    except KeyboardInterrupt:
-        console.print("\n[dim]stopped (positions + protective orders remain on the "
-                      "exchange; use `breakq flatten` to close).[/dim]")
-    finally:
-        ledger.close()
-        if scanner.store is not None:
-            scanner.store.close()
+    with _live_trader(cfg, args) as (trader, dry_run):
+        console.print(
+            f"[bold]Live trader[/bold] [{_live_mode_label(cfg, dry_run)}] — "
+            f"{len(cfg.scan.symbols)} symbols on {cfg.scan.timeframe}, "
+            f"broker={trader.broker.name}. Ctrl+C to stop."
+        )
+        try:
+            trader.preflight()
+            trader.run(poll_seconds=args.poll, once=args.once)
+        except KeyboardInterrupt:
+            console.print("\n[dim]stopped (positions + protective orders remain on "
+                          "the exchange; use `breakq flatten` to close).[/dim]")
     return 0
 
 
 def cmd_flatten(cfg: EngineConfig, args) -> int:
     """Emergency: cancel all orders and market-close every open position."""
-    dry_run = _resolve_dry_run(cfg, args)
-    broker = _build_live_broker(cfg, args, dry_run)
-    ledger = _make_ledger(cfg, "live")
-    scanner = _build_scanner(cfg, ledger=ledger)
-    trader = LiveTrader(scanner, broker, cfg, store=scanner.store,
-                        console=console, ledger=ledger, dry_run=dry_run)
-    console.print(f"[bold red]FLATTEN[/bold red] [{_live_mode_label(cfg, dry_run, broker)}]")
-    try:
+    with _live_trader(cfg, args) as (trader, dry_run):
+        console.print(f"[bold red]FLATTEN[/bold red] [{_live_mode_label(cfg, dry_run)}]")
         trader.flatten_all()
         console.print("[bold]flatten complete[/bold] — book is flat.")
-    finally:
-        ledger.close()
-        if scanner.store is not None:
-            scanner.store.close()
     return 0
 
 
 def cmd_reconcile(cfg: EngineConfig, args) -> int:
     """Reconcile engine state with the exchange: re-arm any naked stop, cancel
     stale orders, and report orphan positions (no new entries)."""
-    dry_run = _resolve_dry_run(cfg, args)
-    broker = _build_live_broker(cfg, args, dry_run)
-    ledger = _make_ledger(cfg, "live")
-    scanner = _build_scanner(cfg, ledger=ledger)
-    trader = LiveTrader(scanner, broker, cfg, store=scanner.store,
-                        console=console, ledger=ledger, dry_run=dry_run)
-    try:
+    with _live_trader(cfg, args) as (trader, _dry_run):
         report = trader.reconcile_once()
         console.print(f"[bold]reconcile[/bold] {report}")
-    finally:
-        ledger.close()
-        if scanner.store is not None:
-            scanner.store.close()
     return 0
 
 

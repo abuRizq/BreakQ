@@ -12,7 +12,7 @@ from .fake import FakeBroker
 __all__ = ["FakeBroker", "build_broker"]
 
 
-def build_broker(cfg, *, dry_run: bool, console=None):
+def build_broker(cfg, *, dry_run: bool):
     """Composition helper: build the broker the live trader should use.
 
     Dry-run (the safe default) always returns a :class:`FakeBroker` seeded from

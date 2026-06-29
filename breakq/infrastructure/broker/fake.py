@@ -24,6 +24,7 @@ from datetime import datetime, timezone
 from decimal import Decimal
 
 from breakq.domain.ports import Broker
+from breakq.domain.execution.portfolio import Portfolio
 from breakq.domain.execution.orders import (
     AccountSnapshot, BrokerPosition, OrderRejected, OrderReport, OrderRequest,
     OrderSide, OrderStatus, OrderType, SymbolFilters,
@@ -100,6 +101,7 @@ class FakeBroker(Broker):
                 max_qty=self._default_filters.max_qty,
                 min_notional=self._default_filters.min_notional,
             )
+            self._filters[symbol] = f
         return f
 
     def set_leverage(self, symbol: str, leverage: int) -> None:
@@ -149,7 +151,7 @@ class FakeBroker(Broker):
         resting = _Resting(req=req, exchange_order_id=eoid,
                            created_ms=self.server_time_ms())
 
-        if req.type in (OrderType.MARKET,):
+        if req.type is OrderType.MARKET:
             mark = self._require_mark(req.symbol)
             self._execute_fill(resting, mark)
             report = self._report(resting)
@@ -193,6 +195,14 @@ class FakeBroker(Broker):
                 report = self._report(resting)
                 self._history[cid] = report
                 filled.append(report)
+        return filled
+
+    def settle_marks(self, prices: dict) -> list[OrderReport]:
+        """Apply a batch of ``{symbol: mark}`` prices, returning every fill they
+        trigger (the Broker-port hook the live trader calls each cycle)."""
+        filled: list[OrderReport] = []
+        for sym, px in prices.items():
+            filled.extend(self.mark(sym, px))
         return filled
 
     def set_mark(self, symbol: str, price: float) -> None:
@@ -320,10 +330,10 @@ class FakeBroker(Broker):
     def _liq_price(self, p: _Pos, lev: int) -> float:
         if p.is_flat or lev <= 0:
             return 0.0
-        # Simplified isolated-margin liquidation level (mmr folded into leverage).
-        if p.qty > 0:
-            return p.entry_price * (1.0 - 1.0 / lev)
-        return p.entry_price * (1.0 + 1.0 / lev)
+        # Same isolated-margin formula the futures simulator uses, with mmr=0
+        # (the dry-run venue folds maintenance margin into leverage).
+        sign = 1 if p.qty > 0 else -1
+        return Portfolio._liquidation_price(sign, p.entry_price, lev, 0.0)
 
     def _report(self, r: _Resting) -> OrderReport:
         req = r.req

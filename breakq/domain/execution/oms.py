@@ -26,7 +26,7 @@ from __future__ import annotations
 
 import math
 import re
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 
 from breakq.domain.models import Signal, dir_sign
 from breakq.domain.risk import position_size
@@ -243,7 +243,7 @@ class OrderPlanner:
                      signal_id: str = "flat", seq: int = 0) -> OrderRequest:
         """A reduce-only MARKET order that closes *position* immediately (taker).
         Used by the kill-switch, the loss-guard flatten and `breakq flatten`."""
-        exit_side = OrderSide.SELL if position.qty > 0 else OrderSide.BUY
+        exit_side = OrderSide.for_exit(position.direction)
         qty = filters.round_qty(abs(position.qty))
         return OrderRequest(
             symbol=position.symbol, side=exit_side, type=OrderType.MARKET,
@@ -305,7 +305,7 @@ class Reconciler:
         protective_gaps: list[str] = []
         orphans: list[str] = []
         for sym, pos in live.items():
-            exit_side = OrderSide.SELL if pos.qty > 0 else OrderSide.BUY
+            exit_side = OrderSide.for_exit(pos.direction)
             if not _has_live_stop(snapshot.open_orders_for(sym), exit_side):
                 protective_gaps.append(sym)
             if sym not in managed_symbols:
@@ -316,12 +316,8 @@ class Reconciler:
         closed = [s for s in managed_symbols if s not in live_symbols]
 
         # Resting orders for a symbol that is flat => OCO leftovers to cancel.
-        stale: list[str] = []
-        flat_or_unmanaged = set()
-        for o in snapshot.open_orders:
-            if o.symbol not in live_symbols:
-                flat_or_unmanaged.add(o.symbol)
-        stale = sorted(flat_or_unmanaged)
+        stale = sorted({o.symbol for o in snapshot.open_orders
+                        if o.symbol not in live_symbols})
 
         return ReconcileReport(
             protective_gaps=tuple(sorted(protective_gaps)),

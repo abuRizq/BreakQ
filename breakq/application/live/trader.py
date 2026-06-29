@@ -40,6 +40,7 @@ from rich.console import Console
 from rich.table import Table
 
 from breakq.shared.config import EngineConfig
+from breakq.domain.models import dir_sign
 from breakq.domain.execution import OrderPlanner, Reconciler, client_order_id
 from breakq.domain.execution.orders import (
     BrokerError, OrderRejected, OrderRole, OrderSide, OrderStatus,
@@ -147,14 +148,12 @@ class LiveTrader:
         frames = self.scanner.last_frames
         last_price = {s: float(f["close"].iloc[-1]) for s, f in frames.items()}
 
-        # 3) settle fills: in dry-run advance the in-memory exchange with the new
-        #    marks so resting brackets fire; live, the venue already did this.
-        if self.dry_run:
-            for sym, px in last_price.items():
-                for rep in self.broker.mark(sym, px):
-                    self._event("FILL", symbol=sym, role=rep.role.value,
-                                type=rep.type.value, qty=rep.executed_qty,
-                                price=rep.avg_price)
+        # 3) settle fills: advance the in-memory exchange with the new marks so
+        #    resting brackets fire (a real venue already did this — no-op).
+        for rep in self.broker.settle_marks(last_price):
+            self._event("FILL", symbol=rep.symbol, role=rep.role.value,
+                        type=rep.type.value, qty=rep.executed_qty,
+                        price=rep.avg_price)
 
         snap = self.broker.account_snapshot()
 
@@ -245,11 +244,11 @@ class LiveTrader:
                                    "ATR available to size an emergency stop")
                 return
             atr = float(fdf["atr"].iloc[-1])
-            s = 1 if pos.qty > 0 else -1
+            s = dir_sign(pos.direction)
             stop_px = pos.entry_price - s * self.cfg.risk.stop_atr_mult * atr
             signal_id = f"orphan-{sym}"
             seq = 1
-        exit_side = OrderSide.SELL if pos.qty > 0 else OrderSide.BUY
+        exit_side = OrderSide.for_exit(pos.direction)
         stop_px = filters.round_stop_price(stop_px, exit_side)
         req = self.planner.stop_replacement(signal_id, sym, pos.direction, stop_px, seq)
         try:
@@ -273,7 +272,7 @@ class LiveTrader:
             close = float(fdf["close"].iloc[-1])
             atr = float(fdf["atr"].iloc[-1]) if "atr" in fdf else float("nan")
             direction = meta["direction"]
-            s = 1 if direction == "long" else -1
+            s = dir_sign(direction)
             meta["high_water"] = (max(meta.get("high_water", pos.entry_price), close)
                                   if s == 1 else
                                   min(meta.get("high_water", pos.entry_price), close))
@@ -313,18 +312,20 @@ class LiveTrader:
     def _enter(self, signals, snap, last_price) -> None:
         cfg = self.cfg
         max_open = cfg.live.max_open_positions or cfg.risk.max_open_positions
+        # snap is a frozen per-cycle snapshot: live positions and the throttle
+        # scale are constant across the loop, so compute them once.
+        live = snap.live_positions()
+        scale = self.guard.throttle_scale(snap.equity)
         for sig in sorted(signals, key=lambda s: -s.score):
             if self.guard.entries_blocked:
                 self._event("BLOCKED", symbol=sig.symbol,
                             reason=self.guard.block_reason)
                 continue
-            live = snap.live_positions()
             if sig.symbol in live or sig.symbol in self.managed:
                 continue
             if len(live) >= max_open:
                 break
             filters = self.broker.exchange_filters(sig.symbol)
-            scale = self.guard.throttle_scale(snap.equity)
             plan = self.planner.plan_entry(
                 sig, filters, snap.equity,
                 available_margin=snap.available_balance, scale=scale)
@@ -428,12 +429,14 @@ class LiveTrader:
         self.managed.pop(pos.symbol, None)
 
     def _flatten_all(self, snap, reason) -> None:
-        for sym, pos in list(snap.live_positions().items()):
+        live = list(snap.live_positions().items())
+        for sym, pos in live:
             filters = self.broker.exchange_filters(sym)
             self._flatten_symbol(pos, filters, reason)
-            if self.dry_run:
-                # advance the in-memory exchange so the reduce-only market fills
-                self.broker.mark(sym, pos.mark_price or pos.entry_price)
+        # advance the in-memory exchange so the reduce-only markets fill (a real
+        # venue already settled them — no-op).
+        self.broker.settle_marks({sym: (pos.mark_price or pos.entry_price)
+                                  for sym, pos in live})
 
     def flatten_all(self) -> None:
         """Public emergency flatten (used by `breakq flatten`)."""

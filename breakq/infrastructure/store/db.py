@@ -119,7 +119,7 @@ class SignalStore:
         return [Position.from_dict(json.loads(row[0])) for row in cur.fetchall()]
 
     # -- live order audit trail ------------------------------------------
-    def record_order(self, report, *, role: str = "", signal_id: str = "",
+    def record_order(self, report, *, signal_id: str = "",
                      mode: str = "live") -> None:
         """Append-only audit record of a placed/updated live order.  This is the
         forensic trail for a real-capital account — every order the engine sent,
@@ -132,22 +132,13 @@ class SignalStore:
             (
                 report.client_order_id, report.exchange_order_id, report.symbol,
                 report.side.value, report.type.value,
-                getattr(report.role, "value", role), report.status.value,
+                report.role.value, report.status.value,
                 report.orig_qty, report.executed_qty, report.avg_price,
                 report.stop_price, int(report.reduce_only),
                 int(report.close_position), signal_id, mode, _now_iso(),
             ),
         )
         self.conn.commit()
-
-    def recent_orders(self, limit: int = 50) -> list[dict]:
-        cur = self.conn.execute(
-            "SELECT client_order_id, symbol, side, type, role, status, qty,"
-            " avg_price, signal_id, mode, created_at FROM orders"
-            " ORDER BY id DESC LIMIT ?", (limit,),
-        )
-        cols = [c[0] for c in cur.description]
-        return [dict(zip(cols, row)) for row in cur.fetchall()]
 
     def kv_set(self, key: str, value: str) -> None:
         self.conn.execute(
