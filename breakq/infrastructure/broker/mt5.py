@@ -43,6 +43,7 @@ from __future__ import annotations
 import logging
 import os
 import time
+from collections import OrderedDict
 from datetime import datetime, timezone
 from decimal import Decimal
 
@@ -66,7 +67,7 @@ TRADE_MODE_REAL = 2
 MARGIN_MODE_RETAIL_NETTING = 2
 
 # order_send retcodes we must classify (subset of the MT5 TRADE_RETCODE_* set).
-_RETCODE_DONE = (10009, 10008, 10010)            # done / placed / done-partial
+_RETCODE_DONE = frozenset({10009, 10008, 10010})  # done / placed / done-partial
 _RETCODE_TRANSIENT = {10004, 10006, 10012, 10018, 10021, 10024, 10031}
 #  requote / rejected-busy / timeout / market-closed / no-quotes / too-frequent / no-connection
 _RETCODE_AUTH = {10027, 10028, 10017}            # autotrading disabled / locked / disabled by server
@@ -86,6 +87,7 @@ def _import_mt5():
 
 class MT5Broker(Broker):
     name = "mt5"
+    _SENT_CACHE_MAX = 2048   # cap on the best-effort idempotency cache (LRU)
 
     def __init__(self, *, login: int | None = None, password: str = "",
                  server: str = "", terminal_path: str = "",
@@ -109,8 +111,10 @@ class MT5Broker(Broker):
         # symbol -> dict(contract_size, volume_step, volume_min, volume_max,
         #                tick_size, digits, filling, profit_ccy, filters)
         self._meta: dict[str, dict] = {}
-        # best-effort idempotency: client_order_id -> last OrderReport this session
-        self._sent: dict[str, OrderReport] = {}
+        # best-effort idempotency: client_order_id -> last OrderReport this session.
+        # Bounded (LRU-evicted) — it only needs to cover in-flight retries, not the
+        # whole session history, so it stays flat on a weeks-long live process.
+        self._sent: "OrderedDict[str, OrderReport]" = OrderedDict()
         if connect:
             self._connect()
 
@@ -166,7 +170,6 @@ class MT5Broker(Broker):
     def server_time_ms(self) -> int:
         """MT5 has no server-time endpoint; use the freshest tick we can read,
         falling back to local time (the skew is only a diagnostic for MT5)."""
-        ai = self._mt5.account_info()
         for sym in self._meta:
             tick = self._mt5.symbol_info_tick(sym)
             if tick is not None and getattr(tick, "time", 0):
@@ -263,24 +266,21 @@ class MT5Broker(Broker):
         out: list[OrderReport] = []
         is_long = int(pos.type) == int(getattr(self._mt5, "POSITION_TYPE_BUY", 0))
         exit_side = OrderSide.SELL if is_long else OrderSide.BUY
-        sl = float(getattr(pos, "sl", 0.0) or 0.0)
-        tp = float(getattr(pos, "tp", 0.0) or 0.0)
-        if sl > 0:
-            out.append(OrderReport(
-                symbol=sym, client_order_id=f"mt5-sl-{pos.ticket}",
-                exchange_order_id=str(pos.ticket), side=exit_side,
-                type=OrderType.STOP_MARKET, status=OrderStatus.NEW,
-                orig_qty=float(pos.volume), stop_price=sl, close_position=True,
-                role=OrderRole.STOP, ts=datetime.now(timezone.utc),
-            ))
-        if tp > 0:
-            out.append(OrderReport(
-                symbol=sym, client_order_id=f"mt5-tp-{pos.ticket}",
-                exchange_order_id=str(pos.ticket), side=exit_side,
-                type=OrderType.TAKE_PROFIT_MARKET, status=OrderStatus.NEW,
-                orig_qty=float(pos.volume), stop_price=tp, close_position=True,
-                role=OrderRole.TAKE_PROFIT, ts=datetime.now(timezone.utc),
-            ))
+        protection = (
+            (float(getattr(pos, "sl", 0.0) or 0.0), OrderType.STOP_MARKET,
+             OrderRole.STOP, "sl"),
+            (float(getattr(pos, "tp", 0.0) or 0.0), OrderType.TAKE_PROFIT_MARKET,
+             OrderRole.TAKE_PROFIT, "tp"),
+        )
+        for level, otype, role, tag in protection:
+            if level > 0:
+                out.append(OrderReport(
+                    symbol=sym, client_order_id=f"mt5-{tag}-{pos.ticket}",
+                    exchange_order_id=str(pos.ticket), side=exit_side, type=otype,
+                    status=OrderStatus.NEW, orig_qty=float(pos.volume),
+                    stop_price=level, close_position=True, role=role,
+                    ts=datetime.now(timezone.utc),
+                ))
         return out
 
     def open_orders(self, symbol: str | None = None) -> list[OrderReport]:
@@ -303,6 +303,8 @@ class MT5Broker(Broker):
         else:  # pragma: no cover - defensive
             raise OrderRejected(f"unsupported order shape for MT5: {req.type}")
         self._sent[req.client_order_id] = rep
+        if len(self._sent) > self._SENT_CACHE_MAX:
+            self._sent.popitem(last=False)   # evict the oldest id
         return rep
 
     def _place_market(self, req: OrderRequest) -> OrderReport:

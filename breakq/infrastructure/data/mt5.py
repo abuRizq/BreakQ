@@ -58,12 +58,9 @@ class MT5Provider(DataProvider):
         self.calendar = "24/5"   # FX/CFD week (closed weekends) — informational
         self._mt5 = mt5
         self._initialized = False
-        if initialize and mt5 is None:
-            # Defer the (optional) import + initialize until first fetch so the
-            # provider can be constructed on any platform.
-            self._lazy = True
-        else:
-            self._lazy = False
+        # Defer the (optional) import + initialize until first fetch when no mt5
+        # handle is injected, so the provider can be constructed on any platform.
+        if not (initialize and mt5 is None):
             self._ensure()
 
     def _ensure(self) -> None:

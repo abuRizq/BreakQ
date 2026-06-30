@@ -66,7 +66,7 @@ risk:
   # floor and daily lines are measured from it).
   daily_brake:
     enabled: true
-    initial_balance: 10000.0   # <-- SET to your FTMO account size (10000 / 25000 / 100000 / 200000)
+    initial_balance: 0.0   # <-- SET to your FTMO account size (10000 / 25000 / 100000 / 200000)
     daily_halt_loss: 0.027      # flatten + halt for the UTC day at -2.7% vs day-open (< 5% with margin)
     static_floor_loss: 0.08     # deep last-resort flatten + permanent stop (< 10% with margin)
     throttle_enabled: true

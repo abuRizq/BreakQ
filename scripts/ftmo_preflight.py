@@ -156,7 +156,7 @@ def main() -> int:
             if not f.is_tradeable(qty, px):
                 warnings.append(f"{sym}: risk-sized qty is below the minimum lot at "
                                 f"equity {equity:,.0f}")
-        except (BrokerError, Exception) as exc:  # noqa: BLE001 - diagnostic only
+        except Exception as exc:  # noqa: BLE001 - diagnostic only
             print(f"[warn] {sym}: could not size example order: {exc}")
 
     broker.close()

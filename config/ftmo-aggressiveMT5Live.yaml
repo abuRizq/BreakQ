@@ -1,0 +1,230 @@
+# ════════════════════════════════════════════════════════════════════════════
+# ftmo-aggressiveMT5Live.yaml — LIVE deployment of the MAX-PROFIT FTMO book on a
+# REAL FTMO account via MetaTrader 5.
+#
+# This is the *executable* sibling of config/ftmo-aggressive.yaml.  It runs the
+# SAME validated breakout signal pipeline, the SAME exit structure, and the SAME
+# aggressive risk dial + FTMO mechanical loss guard, but points the engine at the
+# **MetaTrader 5** venue (FTMO) instead of the backtest's binance_futures feed —
+# so `breakq live --config config/ftmo-aggressiveMT5Live.yaml` drives the real
+# account.  The strategy rules, controls, and loss limits below are UNCHANGED from
+# the validated aggressive book; only the venue + live control plane are added.
+#
+# ── HARD FTMO MANDATE (both limits are vs the *initial* balance) ──
+#   (1) max DAILY loss  must never exceed  5% of the initial balance
+#   (2) max TOTAL loss  must never exceed 10% of the initial balance
+#
+# ── THIS IS THE AGGRESSIVE (CAGR >= 60%) BOOK — read the residual-risk caveat ──
+# Requirement (2) is loss-from-INITIAL (the FTMO STATIC floor), NOT peak-to-trough
+# drawdown, so it has a huge margin (full-history loss-from-initial -1.23%; the
+# static floor + responsive throttle hard-bound it < 10%).  The **daily 5% rule is
+# the sole binding constraint**, and at this sizing it is held at a KNIFE-EDGE:
+#   * On history the worst UTC-day is -4.98% (0.02% inside the line); the
+#     daily_brake (daily_halt_loss 0.04) flattens + halts a multi-bar bleed day.
+#   * BUT the daily line here is STATISTICAL, not the hard guarantee the
+#     conservative book has: a single 4h bar worse than the -4.63% worst-ever (a
+#     correlated cluster of majors gapping their stops) would breach 5%, and no
+#     guard can pre-empt a single bar.  A thin daily buffer is INHERENT to 60%
+#     CAGR on 4h crypto (see ftmo-aggressive.yaml for the full sizing derivation).
+#   >>> If a HARD never-touch daily guarantee matters more than return, deploy the
+#   >>> CONSERVATIVE book instead: config/ftmo-live.yaml (CAGR ~24.5%, provable
+#   >>> no-breach band).  Choose this file only when CAGR >= 60% is mandated AND
+#   >>> the statistical daily line is acceptable on a DEMO/CHALLENGE evaluation.
+#
+# ── SAFETY MODEL — off and safe by default (three independent locks) ──
+#   breakq live --config config/ftmo-aggressiveMT5Live.yaml
+#       -> DRY-RUN against an in-memory exchange (no order leaves the machine).
+#   breakq live --live --testnet --config config/ftmo-aggressiveMT5Live.yaml
+#       -> your FTMO **demo / free-trial** MT5 account (real orders, fake money).
+#   breakq live --live --mainnet --confirm-live --config config/ftmo-aggressiveMT5Live.yaml
+#       -> your FTMO **funded / challenge** account — REAL evaluation, and ONLY if
+#          `live.confirm_live: true` is ALSO set below.
+#
+# ── PREREQUISITES (Windows) ──
+#   1. Install the MetaTrader 5 terminal and log into your FTMO account in it.
+#      A **SWING** account is required: this 4h strategy holds positions for days
+#      (across weekends / news), which non-swing FTMO accounts force-close.
+#   2. Enable "Algo Trading" in the terminal (toolbar button / Tools > Options >
+#      Expert Advisors).  preflight() refuses to start without it.
+#   3. pip install MetaTrader5   (already in requirements.txt; Windows only)
+#   4. Sanity-check the connection:        python scripts/mt5_login_check.py
+#      Then the full readiness check:       python scripts/ftmo_preflight.py --config config/ftmo-aggressiveMT5Live.yaml
+#   5. Walk the runbook in docs/ftmo-runbook.md: dry-run -> demo soak ->
+#      challenge/funded.  **RE-VALIDATE the edge on YOUR FTMO instruments with
+#      `breakq robustness` before risking an evaluation** — the aggressive book was
+#      validated on 13 binance crypto majors; the FTMO crypto-CFD universe is
+#      smaller and the symbol names differ (see `scan.symbols` below).
+#
+#   The MT5 account password (only needed for an explicit headless login; by
+#   default the engine attaches to the account the terminal is already logged into)
+#   is read from the ENVIRONMENT, never this file:
+#       $env:BREAKQ_MT5_PASSWORD = "..."
+# ════════════════════════════════════════════════════════════════════════════
+
+risk:
+  # ── Exit structure (UNCHANGED from the validated breakout book) ──
+  stop_atr_mult: 2.0
+  target_r_multiples: [2.0, 3.5, 5.0]   # TP1 / (mid) / final — live bracket uses TP1 + final
+
+  # ── Bet size: the AGGRESSIVE dial that yields CAGR ~61% (worst single bar < 5%) ──
+  # r=0.0115 is the practical ceiling: one notch richer (0.013) makes the worst
+  # single bar -5.2% which ALONE breaches the daily line and no guard can stop it.
+  risk_per_trade: 0.0115
+  max_position_pct: 1.00
+  max_open_positions: 6
+  min_score: 55.0
+  allow_short: true
+
+  # ── Correlation-aware portfolio heat governor (TOTAL-risk master dial) ──
+  # heat = 3.33 x r (the certified ratio) — the master concurrency/total-risk dial.
+  max_portfolio_heat: 0.0383
+  corr_lookback: 30
+  corr_floor: 0.0
+  heat_brake_loss: 0.0575        # 5 x r — rolling realized-loss entry pause (Layer 3)
+  heat_brake_lookback: 42
+
+  # ── FTMO mechanical loss guard — ACTIVE daily enforcer + RESPONSIVE floor throttle ──
+  # Driven on the broker's REAL account equity by the live trader (the SAME
+  # LossGuard the backtest validates).  daily_halt_loss 0.04 actively caps the
+  # multi-bar bleed tail so the worst DAY stays < 5% (req 1); the responsive
+  # throttle de-risks size + heat progressively as loss-from-initial nears the
+  # floor (req 2), so a fresh account survives a deep early drawdown instead of a
+  # blunt static-floor kill.  static_floor_loss 0.093 is the deep last-resort
+  # backstop (throttled positions => its overshoot is hard-bounded < 10%).  See
+  # ftmo-aggressive.yaml for the full worst-start stress derivation.
+  # IMPORTANT: initial_balance is the STATIC base both loss lines are measured
+  # from — set it (and backtest.initial_equity) to your real FTMO account size.
+  daily_brake:
+    enabled: true
+    initial_balance: 10000.0     # <-- THIS FTMO trial is $10k; set to 25000/100000/200000 for a funded account
+    daily_halt_loss: 0.04        # flatten + halt the UTC day at -4% intraday (req 1 enforcer)
+    static_floor_loss: 0.093     # deep last-resort flatten + permanent stop (throttled => <10% bound)
+    # responsive floor throttle (req 2): de-risk as loss-from-initial nears the floor
+    throttle_enabled: true
+    throttle_start_loss: 0.03    # begin de-risking size + heat at -3% from initial
+    throttle_floor_loss: 0.09    # size + heat multiplier reaches throttle_min_scale at -9%
+    throttle_min_scale: 0.10     # floor on the size/heat multiplier (10% of normal) near the line
+
+  # ── Auto-Sweep / Profit Harvesting (off — FTMO has its own profit-split rules) ──
+  auto_withdraw:
+    enabled: false
+    base_capital: 10000.0
+
+execution:
+  slippage_bps: 5.0
+  commission_bps: 4.0
+  tp1_fraction: 0.5             # scale half off at the first target (reduce-only pending limit on MT5)
+  breakeven_after_tp1: true
+  trail_atr_mult: 2.5           # chandelier trail tightens the position SL after TP1
+  exit_at_final_target: true
+  # NOTE: the futures funding/liquidation model is a BACKTEST construct; it does
+  # NOT affect the live MT5 path (MT5 fills via the firm's margin + swap, and the
+  # protective SL/TP rest on the position).  `leverage` here is used only for the
+  # OMS pre-trade margin cap, which rarely binds at this small sizing — the real
+  # account leverage is FTMO's (1:30 on this Swing trial; lower on crypto CFDs).
+  futures:
+    enabled: true
+    leverage: 2.0
+    maintenance_margin_rate: 0.005
+    funding_rate: 0.0
+    funding_interval_hours: 8.0
+
+# ── LIVE EXECUTION CONTROL PLANE ────────────────────────────────────────────
+live:
+  enabled: true
+  broker: mt5                   # MetaTrader 5 venue (FTMO)
+  # --- safety locks (ALL three required for real capital) ---
+  dry_run: true                 # MASTER SWITCH: true = in-memory exchange, no real orders.
+  testnet: true                 # when live: true => DEMO account; false => REAL (funded/challenge)
+  confirm_live: false           # must be true (AND --confirm-live, AND --mainnet) for real capital
+  # --- MT5 connection ---
+  # mt5_login: 0 attaches to whatever FTMO account the running terminal is already
+  # logged into (the simplest, recommended setup — no password needed).  For an
+  # explicit headless login, set mt5_login to your FTMO account number, keep
+  # mt5_server matching the terminal, and export BREAKQ_MT5_PASSWORD.
+  mt5_login: 0                  # 0 => use the logged-in terminal (verified: $10k FTMO Free Trial, login 1513840109)
+  mt5_server: "FTMO-Demo"       # used only for an explicit login (ignored when mt5_login: 0)
+  mt5_terminal_path: ""         # path to terminal64.exe (blank => auto-detect)
+  broker_api_secret_env: BREAKQ_MT5_PASSWORD   # env var NAME holding the MT5 password (not the value)
+  mt5_magic: 990905             # EA magic number stamped on this engine's orders
+  mt5_deviation_points: 20      # max market-order slippage tolerance (points)
+  quote_asset: USD              # FTMO account currency
+  leverage: 2                   # only used for the OMS pre-trade margin cap (real leverage is FTMO's)
+  dry_run_equity: 10000.0       # starting equity for the dry-run in-memory exchange (mirror the $10k account)
+  # --- lifecycle ---
+  poll_seconds: 0               # 0 => use scan.poll_seconds
+  reconcile_on_start: true      # adopt/clean account state before the first cycle
+  trail_enabled: true           # ratchet the position SL tighter (chandelier)
+  protect_orphans: true         # arm an emergency SL on any untracked live position
+  # --- operational risk guardrails (pre-trade, ON TOP of strategy sizing) ---
+  max_open_positions: 0         # 0 => use risk.max_open_positions
+  max_position_notional: 0.0    # absolute per-position notional cap (0 => risk.max_position_pct)
+  max_gross_exposure: 3.0       # cap Σ|notional| / equity across the whole book
+  min_free_margin_frac: 0.05    # refuse new entries below 5% of equity free
+  max_consecutive_errors: 5     # halt (and safety-flatten) after this many back-to-back failures
+  kill_switch_file: ""          # set a path; `touch` it to flatten everything and halt
+
+scan:
+  provider: mt5                 # read bars from the SAME MT5 terminal (FTMO's feed)
+  # The validated aggressive book's 13-major universe, mapped to THIS FTMO
+  # account's actual MT5 crypto-CFD tickers (verified live on FTMO-Demo; FTMO uses
+  # 3-letter abbreviations for some coins — AVAX=AVAUSD, LINK=LNKUSD, NEAR=NERUSD).
+  # All 11 below have profit currency USD == the account currency, so the lot
+  # conversion is exact (preflight re-checks availability + currency at startup).
+  #   Binance USDT pair -> FTMO MT5 label
+  #     BTCUSDT BTCUSD | ETHUSDT ETHUSD | SOLUSDT SOLUSD | BNBUSDT BNBUSD
+  #     ADAUSDT ADAUSD | DOGEUSDT DOGEUSD | AVAXUSDT AVAUSD | LINKUSDT LNKUSD
+  #     DOTUSDT DOTUSD | NEARUSDT NERUSD | FETUSDT FETUSD
+  # OMITTED: SUIUSDT and INJUSDT — FTMO does not offer SUI or INJ CFDs (a listed
+  # symbol that the venue lacks makes the feed/preflight fail), so the live
+  # universe is 11 of the 13.  The loss limits are unchanged by the universe (the
+  # daily_brake + sizing + governor bound loss independently); re-validate the
+  # RETURN edge on this exact universe with `breakq robustness` before a funded run.
+  symbols: [BTCUSD, ETHUSD, SOLUSD, BNBUSD, ADAUSD, DOGEUSD, AVAUSD, LNKUSD, DOTUSD, NERUSD, FETUSD]
+  timeframe: 4h
+  lookback_bars: 420            # >= 210 for the EMA-200 trend filter
+  poll_seconds: 300             # one cycle per 5 min (the 4h bar closes drive entries)
+  cooldown_bars: 12
+
+backtest:
+  initial_equity: 10000.0       # static base for the loss guard's floor (match your FTMO size)
+  bars: 13000
+  warmup_bars: 210
+
+paths:
+  db_path: data/breakq.db       # live state (managed positions, loss-guard stop, order audit)
+  runs_dir: runs
+  sessions_dir: sessions
+  jsonl_path: sessions/signals.jsonl
+  cache_dir: .cache
+
+alerts:
+  console: true
+  jsonl: true
+  webhook_url: ""               # optional: Discord/Slack webhook for fills/errors
+
+ledger:
+  enabled: true
+  path_template: "sessions/{mode}/ledger_{date}.jsonl"
+  buffer_size: 50
+  include_vetoed: true
+  compress_on_close: false
+
+fundamentals:
+  enabled: false
+
+# ── Strategy: breakout-only (DonchianBreakout) — UNCHANGED from the validated book ──
+strategies:
+  breakout:
+    enabled: true
+    max_width_atr: 3.5
+    vol_z_min: 1.5
+
+score_weights:
+  trend: 0.20
+  velocity: 0.15
+  volume: 0.25
+  quality: 0.00
+  structure: 0.40
+  rs: 0.00
+  news: 0.00
