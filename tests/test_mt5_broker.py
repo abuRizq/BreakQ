@@ -22,7 +22,7 @@ from breakq.shared.config import EngineConfig
 from breakq.domain.models import Signal
 from breakq.domain.execution.orders import (
     AuthError, BrokerError, OrderRejected, OrderRequest, OrderRole, OrderSide,
-    OrderType,
+    OrderType, TransientBrokerError,
 )
 from breakq.infrastructure.broker.mt5 import (
     MARGIN_MODE_RETAIL_NETTING, MT5Broker, TRADE_MODE_DEMO, TRADE_MODE_REAL,
@@ -181,7 +181,37 @@ class FakeMT5:
                    ("real_volume", "i8")])
 
 
+class _ScriptedMT5(FakeMT5):
+    """FakeMT5 whose market DEALs return a scripted retcode sequence before the
+    (real) fill, advancing the quote on each requote so a fresh-tick re-read is
+    observable.  Lets the best-execution retry loop be exercised deterministically."""
+    def __init__(self, deal_script, *, price_step=0.0, fill_offset=0.0, **kw):
+        super().__init__(**kw)
+        self._script = list(deal_script)
+        self._price_step = price_step
+        self._fill_offset = fill_offset
+        self.deal_attempts = 0
+
+    def order_send(self, req):
+        if req["action"] == self.TRADE_ACTION_DEAL:
+            self.deal_attempts += 1
+            if self._script:
+                code = self._script.pop(0)
+                self.sent.append(dict(req))   # record the rejected attempt
+                if code == 10004 and self._price_step:
+                    self._price[req["symbol"]] += self._price_step  # market moved
+                return SimpleNamespace(retcode=code, order=0, price=0.0,
+                                       volume=0.0, comment=f"scripted {code}")
+            if self._fill_offset:             # fill away from the submitted price
+                self.sent.append(dict(req))
+                res = self._deal(req)
+                res.price = req["price"] + self._fill_offset
+                return res
+        return super().order_send(req)
+
+
 def _broker(fake=None, **kw):
+    kw.setdefault("requote_backoff_ms", 0)   # keep tests fast (no real sleeps)
     return MT5Broker(mt5=fake or FakeMT5(), demo=True, quote_asset="USD", **kw)
 
 
@@ -290,6 +320,81 @@ def test_idempotent_place_does_not_double_act():
     deals_after_second = sum(1 for s in fake.sent if s["action"] == FakeMT5.TRADE_ACTION_DEAL)
     assert r1 is r2
     assert deals_after_first == deals_after_second == 1
+
+
+# ── best-execution: requote retry, fill-mode fallback, slippage telemetry ─────────
+def test_market_requote_then_fill_rereads_fresh_price():
+    # Two requotes, each moving the market, then a fill: the loop must chase the
+    # NEW quote (not resubmit the stale price) and report the requote count.
+    fake = _ScriptedMT5([10004, 10004], price_step=5.0, contract_size=1.0)
+    b = _broker(fake, max_requotes=3)
+    rep = b.place_order(_entry(side=OrderSide.BUY, qty=1.5))
+    assert rep.status.value == "FILLED"
+    assert fake.deal_attempts == 3                 # 2 requotes + 1 fill
+    # initial ask 27001; +5 per requote => filled near 27011 (fresh price captured)
+    assert rep.avg_price == pytest.approx(27_011.0)
+    assert rep.raw["requotes"] == 2
+
+
+def test_market_invalid_fill_falls_back_filling_mode():
+    fake = _ScriptedMT5([10030], contract_size=1.0)   # filling policy unsupported
+    b = _broker(fake, max_requotes=3)
+    rep = b.place_order(_entry(side=OrderSide.BUY, qty=1.5))
+    assert rep.status.value == "FILLED"
+    deals = [s for s in fake.sent if s["action"] == FakeMT5.TRADE_ACTION_DEAL]
+    # FOK was rejected (10030); the retry used the next allowed mode (RETURN) at
+    # the SAME price — no requote, just a filling-policy fallback.
+    assert deals[-1]["type_filling"] == FakeMT5.ORDER_FILLING_RETURN
+
+
+def test_non_retryable_rejection_raises_without_retry():
+    fake = _ScriptedMT5([10019], contract_size=1.0)   # 10019 = no money
+    b = _broker(fake, max_requotes=3)
+    with pytest.raises(OrderRejected):
+        b.place_order(_entry(side=OrderSide.BUY, qty=1.5))
+    assert fake.deal_attempts == 1                 # a real rejection is NOT retried
+
+
+def test_timeout_is_not_retried_in_loop():
+    # A timeout means a deal MAY have landed -> never resubmit a market DEAL
+    # in-loop (no double-fill); surface it so the reconciler handles it next cycle.
+    fake = _ScriptedMT5([10012], contract_size=1.0)   # 10012 = timeout
+    b = _broker(fake, max_requotes=3)
+    with pytest.raises(TransientBrokerError):
+        b.place_order(_entry(side=OrderSide.BUY, qty=1.5))
+    assert fake.deal_attempts == 1
+
+
+def test_requote_budget_exhausted_raises_transient_and_opens_nothing():
+    fake = _ScriptedMT5([10004, 10004, 10004, 10004], price_step=1.0,
+                        contract_size=1.0)
+    b = _broker(fake, max_requotes=2)              # => 3 attempts, all requote
+    with pytest.raises(TransientBrokerError):
+        b.place_order(_entry(side=OrderSide.BUY, qty=1.5))
+    assert fake.deal_attempts == 3
+    assert b.account_snapshot().position("BTCUSD") is None   # never filled
+
+
+def test_fill_records_slippage_telemetry():
+    fake = _ScriptedMT5([], fill_offset=2.0, contract_size=1.0)  # fill 2.0 above ref
+    b = _broker(fake)
+    rep = b.place_order(_entry(side=OrderSide.BUY, qty=1.5))
+    # ref = ask = 27001; filled at 27003 => +2.0 adverse over tick_size 0.01
+    assert rep.raw["ref_price"] == pytest.approx(27_001.0)
+    assert rep.raw["requotes"] == 0
+    assert rep.raw["slippage_points"] == pytest.approx(200.0)
+    assert rep.raw["slippage_bps"] > 0
+
+
+def test_slippage_sign_is_directional():
+    meta = {"tick_size": 0.1}
+    # BUY filled ABOVE the quote we saw = adverse (positive)
+    buy = MT5Broker._slippage(OrderSide.BUY, 100.0, 100.5, meta)
+    assert buy["slippage_points"] == pytest.approx(5.0)
+    assert buy["slippage_bps"] == pytest.approx(50.0)
+    # SELL filled ABOVE the quote = price improvement (negative)
+    sell = MT5Broker._slippage(OrderSide.SELL, 100.0, 100.5, meta)
+    assert sell["slippage_points"] == pytest.approx(-5.0)
 
 
 # ── preflight safety gate ─────────────────────────────────────────────────────────

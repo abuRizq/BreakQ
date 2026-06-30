@@ -72,6 +72,15 @@ _RETCODE_TRANSIENT = {10004, 10006, 10012, 10018, 10021, 10024, 10031}
 #  requote / rejected-busy / timeout / market-closed / no-quotes / too-frequent / no-connection
 _RETCODE_AUTH = {10027, 10028, 10017}            # autotrading disabled / locked / disabled by server
 
+# Pure price-rejections: the server explicitly did NOT execute a deal because the
+# price we sent was off the current quote.  Because no fill happened there is no
+# double-fill risk, so re-reading the freshest best bid/ask and resubmitting is
+# both SAFE and the textbook best-execution response — chase the live quote
+# within the deviation guard instead of abandoning the fill.
+_RETCODE_REQUOTE = frozenset({10004, 10015, 10020, 10021})
+#  requote / invalid-price / price-changed / off-quotes
+_RETCODE_INVALID_FILL = 10030     # filling policy unsupported -> fall back to the next mode
+
 
 def _import_mt5():
     """Import the optional ``MetaTrader5`` package or raise a typed error."""
@@ -92,7 +101,8 @@ class MT5Broker(Broker):
     def __init__(self, *, login: int | None = None, password: str = "",
                  server: str = "", terminal_path: str = "",
                  quote_asset: str = "USD", magic: int = 990905,
-                 deviation_points: int = 20, demo: bool | None = None,
+                 deviation_points: int = 20, max_requotes: int = 3,
+                 requote_backoff_ms: int = 50, demo: bool | None = None,
                  mt5=None, connect: bool = True):
         self._mt5 = mt5 or _import_mt5()
         self._login = int(login) if login else None
@@ -102,6 +112,8 @@ class MT5Broker(Broker):
         self.quote_asset = quote_asset
         self.magic = int(magic)
         self.deviation = int(deviation_points)
+        self.max_requotes = max(0, int(max_requotes))
+        self.requote_backoff_ms = max(0, int(requote_backoff_ms))
         # `demo` from config is the *intent* (testnet flag); the real account mode
         # is verified against this in preflight().  is_live gates the confirmation
         # prompt, so default to the safe (non-live) reading until proven otherwise.
@@ -136,6 +148,8 @@ class MT5Broker(Broker):
             login=login, password=password, server=live.mt5_server,
             terminal_path=live.mt5_terminal_path, quote_asset=live.quote_asset,
             magic=live.mt5_magic, deviation_points=live.mt5_deviation_points,
+            max_requotes=live.mt5_max_requotes,
+            requote_backoff_ms=live.mt5_requote_backoff_ms,
             demo=live.testnet, mt5=mt5,
         )
 
@@ -308,13 +322,20 @@ class MT5Broker(Broker):
         return rep
 
     def _place_market(self, req: OrderRequest) -> OrderReport:
+        """Submit a market deal with a best-execution retry loop.
+
+        Each attempt re-reads the *freshest* best bid/ask and resubmits within the
+        ``deviation`` guard, so a fast-moving quote is **chased** (capturing the
+        current top-of-book) rather than abandoned on the first requote.  Only the
+        pure price-rejection family (``_RETCODE_REQUOTE``) is retried — those
+        retcodes mean the server did NOT execute a deal, so there is no
+        double-fill risk; a timeout / connection error is surfaced and **never**
+        retried in-loop because a deal may already have landed (the reconciler
+        re-arms protection next cycle).  An unsupported filling policy falls back
+        to the next venue-allowed mode at the same price."""
         mt5 = self._mt5
         meta = self._symbol_meta(req.symbol)
-        tick = mt5.symbol_info_tick(req.symbol)
-        if tick is None:
-            raise TransientBrokerError(f"no tick for {req.symbol}", code=-4131)
         is_buy = req.side is OrderSide.BUY
-        price = float(tick.ask if is_buy else tick.bid)
         volume = self._to_lots(req.quantity, meta)
         if req.reduce_only:
             # Netting: an opposite deal reduces; cap to the open volume so a stale
@@ -326,17 +347,61 @@ class MT5Broker(Broker):
             volume = min(volume, open_vol)
         if volume <= 0:
             raise OrderRejected(f"volume rounds to zero for {req.symbol}", code=-1013)
-        request = {
-            "action": mt5.TRADE_ACTION_DEAL, "symbol": req.symbol,
-            "volume": volume,
-            "type": mt5.ORDER_TYPE_BUY if is_buy else mt5.ORDER_TYPE_SELL,
-            "price": price, "deviation": self.deviation, "magic": self.magic,
-            "comment": req.client_order_id[:31],
-            "type_time": mt5.ORDER_TIME_GTC,
-            "type_filling": self._filling(meta),
-        }
-        result = self._send(request, req)
-        return self._report_from_deal(req, result, volume, meta)
+
+        fills = self._fill_sequence(meta)
+        fill_idx = 0
+        attempts = self.max_requotes + 1
+        last_err: BrokerError | None = None
+        for attempt in range(attempts):
+            tick = self._fresh_tick(req.symbol)
+            ref = float(tick.ask if is_buy else tick.bid)
+            request = {
+                "action": mt5.TRADE_ACTION_DEAL, "symbol": req.symbol,
+                "volume": volume,
+                "type": mt5.ORDER_TYPE_BUY if is_buy else mt5.ORDER_TYPE_SELL,
+                "price": ref, "deviation": self.deviation, "magic": self.magic,
+                "comment": req.client_order_id[:31],
+                "type_time": mt5.ORDER_TIME_GTC,
+                "type_filling": fills[fill_idx],
+            }
+            result = self._mt5.order_send(request)
+            if result is None:
+                err = self._mt5.last_error()
+                raise TransientBrokerError(
+                    f"MT5 order_send returned None: {err}", code=_err_code(err))
+            retcode = int(getattr(result, "retcode", 0))
+            if retcode in _RETCODE_DONE:
+                return self._report_from_deal(req, result, volume, meta,
+                                              ref_price=ref, requotes=attempt)
+            if retcode == _RETCODE_INVALID_FILL and fill_idx + 1 < len(fills):
+                fill_idx += 1            # same price, try the next allowed fill mode
+                continue
+            if retcode in _RETCODE_REQUOTE:
+                last_err = TransientBrokerError(
+                    f"MT5 retcode {retcode} (requote/price moved): "
+                    f"{getattr(result, 'comment', '')}", code=retcode)
+                # brief pause so a fresh tick can arrive; skip after the last attempt
+                if self.requote_backoff_ms > 0 and attempt < attempts - 1:
+                    time.sleep(self.requote_backoff_ms / 1000.0)
+                continue                # re-read the quote and chase the fill
+            # Anything else is a genuine, non-retryable rejection (no-money,
+            # invalid-stops, trade-disabled, …): classify and raise now.
+            raise self._error_for_retcode(retcode, result)
+        # Exhausted the requote budget without a fill — surface the last reason so
+        # the caller retries the whole cycle (the entry never landed).
+        raise last_err or TransientBrokerError(
+            f"market order for {req.symbol} unfilled after {attempts} attempt(s)")
+
+    def _fresh_tick(self, symbol: str):
+        """The freshest best bid/ask, forcing the symbol into Market Watch once if
+        quotes are not streaming yet."""
+        tick = self._mt5.symbol_info_tick(symbol)
+        if tick is None or not (getattr(tick, "bid", 0.0) and getattr(tick, "ask", 0.0)):
+            self._mt5.symbol_select(symbol, True)
+            tick = self._mt5.symbol_info_tick(symbol)
+        if tick is None:
+            raise TransientBrokerError(f"no tick for {symbol}", code=-4131)
+        return tick
 
     def _attach_protection(self, req: OrderRequest) -> OrderReport:
         """Set the position's SL (STOP_MARKET) or TP (TAKE_PROFIT_MARKET).  This is
@@ -504,17 +569,27 @@ class MT5Broker(Broker):
             lots = meta["volume_max"]
         return lots
 
-    def _filling(self, meta: dict):
-        """Pick an order filling mode the symbol allows (FOK/IOC/RETURN)."""
+    def _fill_sequence(self, meta: dict) -> list:
+        """Ordered list of venue-allowed filling modes (preferred first).  Lets a
+        market order fall back FOK -> IOC -> RETURN when the server reports the
+        filling policy unsupported (retcode 10030), instead of failing the fill."""
         mt5 = self._mt5
         mode = meta.get("filling", 0)
         fok = getattr(mt5, "SYMBOL_FILLING_FOK", 1)
         ioc = getattr(mt5, "SYMBOL_FILLING_IOC", 2)
+        seq: list = []                # preferred-first, de-duped inline
         if mode & fok:
-            return mt5.ORDER_FILLING_FOK
-        if mode & ioc:
-            return mt5.ORDER_FILLING_IOC
-        return getattr(mt5, "ORDER_FILLING_RETURN", 2)
+            seq.append(mt5.ORDER_FILLING_FOK)
+        if mode & ioc and mt5.ORDER_FILLING_IOC not in seq:
+            seq.append(mt5.ORDER_FILLING_IOC)
+        ret = getattr(mt5, "ORDER_FILLING_RETURN", 2)
+        if ret not in seq:
+            seq.append(ret)
+        return seq
+
+    def _filling(self, meta: dict):
+        """Pick the preferred order filling mode the symbol allows (FOK/IOC/RETURN)."""
+        return self._fill_sequence(meta)[0]
 
     def _position(self, symbol: str):
         got = self._mt5.positions_get(symbol=symbol)
@@ -545,26 +620,57 @@ class MT5Broker(Broker):
             log.warning("MT5 order_send retcode %s (%s); ignoring", retcode,
                         getattr(result, "comment", ""))
             return result
+        raise self._error_for_retcode(retcode, result)
+
+    @staticmethod
+    def _error_for_retcode(retcode: int, result) -> BrokerError:
+        """Map an MT5 ``order_send`` retcode to the typed broker-error vocabulary."""
         msg = f"MT5 retcode {retcode}: {getattr(result, 'comment', '')}"
         if retcode in _RETCODE_AUTH:
-            raise AuthError(msg, code=retcode)
+            return AuthError(msg, code=retcode)
         if retcode in _RETCODE_TRANSIENT:
-            raise TransientBrokerError(msg, code=retcode)
-        raise OrderRejected(msg, code=retcode)
+            return TransientBrokerError(msg, code=retcode)
+        return OrderRejected(msg, code=retcode)
 
     def _report_from_deal(self, req: OrderRequest, result, volume: float,
-                          meta: dict) -> OrderReport:
+                          meta: dict, *, ref_price: float = 0.0,
+                          requotes: int = 0) -> OrderReport:
         contract = meta["contract_size"]
         filled_lots = float(getattr(result, "volume", volume) or volume)
+        fill_px = float(getattr(result, "price", 0.0) or 0.0)
+        slip = self._slippage(req.side, ref_price, fill_px, meta)
+        if ref_price > 0:
+            log.info(
+                "MT5 FILL %s %s lots=%s ref=%s fill=%s slip=%+.1fpts (%+.2fbps) requotes=%d",
+                req.symbol, req.side.value, filled_lots, ref_price, fill_px,
+                slip["slippage_points"], slip["slippage_bps"], requotes)
         return OrderReport(
             symbol=req.symbol, client_order_id=req.client_order_id,
             exchange_order_id=str(getattr(result, "order", "") or ""),
             side=req.side, type=OrderType.MARKET, status=OrderStatus.FILLED,
             orig_qty=volume * contract, executed_qty=filled_lots * contract,
-            avg_price=float(getattr(result, "price", 0.0) or 0.0),
+            avg_price=fill_px,
             reduce_only=req.reduce_only, role=req.role,
             ts=datetime.now(timezone.utc),
+            raw={"ref_price": ref_price, "requotes": requotes, **slip},
         )
+
+    @staticmethod
+    def _slippage(side: OrderSide, ref_price: float, fill_px: float,
+                  meta: dict) -> dict:
+        """Realized execution slippage of *fill_px* against the best quote we
+        captured at submit.  Positive = adverse (paid up on a buy / sold lower on
+        a sell), negative = price improvement.  This is the metric that proves
+        live fills versus the backtest's theoretical adverse-slippage assumption."""
+        if ref_price <= 0 or fill_px <= 0:
+            return {"slippage_points": 0.0, "slippage_bps": 0.0}
+        adverse = (fill_px - ref_price) if side is OrderSide.BUY \
+            else (ref_price - fill_px)
+        tick = float(meta.get("tick_size", 0.0)) or 0.0
+        return {
+            "slippage_points": (adverse / tick) if tick > 0 else 0.0,
+            "slippage_bps": adverse / ref_price * 10_000.0,
+        }
 
     def _parse_pending(self, o) -> OrderReport | None:
         """Map a genuine MT5 pending order to an OrderReport (best-effort)."""

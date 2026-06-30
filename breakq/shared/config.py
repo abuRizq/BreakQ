@@ -240,6 +240,13 @@ class LiveConfig:
     mt5_terminal_path: str = ""        # path to terminal64.exe (blank => auto-detect)
     mt5_magic: int = 990905            # EA magic number stamped on this engine's orders
     mt5_deviation_points: int = 20     # max market-order slippage tolerance in points
+    # Best-execution: a market order that the server REQUOTES / reports a moved
+    # price did NOT trade, so we may safely re-capture the freshest best bid/ask
+    # and resubmit within the deviation guard rather than dropping the fill.  Only
+    # the price-rejection retcode family is retried (no double-fill risk); a
+    # timeout/connection error is never retried in-loop (a fill may have landed).
+    mt5_max_requotes: int = 3          # extra resubmits chasing the live quote (0 => single shot)
+    mt5_requote_backoff_ms: int = 50   # pause between requote retries so a fresh tick arrives
     request_timeout: float = 10.0
     max_retries: int = 3
     weight_limit: int = 2400
