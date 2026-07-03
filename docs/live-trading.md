@@ -105,7 +105,22 @@ and applies identically.
 
 ## The cycle (and why the order is itself a safety property)
 
-`LiveTrader.step()` runs every poll interval, in this exact order:
+Cycles are **aligned to the candle clock**, not a blind poll (see
+`application/scanning/cadence.py`). A **full cycle** (the numbered list below)
+fires once per bar close plus a short grace (`scan.bar_close_grace_s`) — on the
+*provider's* clock, so an MT5/FTMO 4h candle triggers on the broker server's
+boundary — and between closes a **management-only sweep** runs every
+`live.manage_poll_seconds` (default 60 s) doing just steps 1, 4 and 5 (kill
+switch, reconcile, loss guard on real equity): risk truth moves tick-by-tick,
+signals only exist on closed bars. Fetched candles pass a hygiene gate
+(`domain/candles.py` — dedupe/sort, corrupt rows, and the forming-candle
+no-lookahead guard), laggard symbols are re-fetched and then re-scanned early,
+failed cycles retry on a jittered exponential backoff, and entries are refused
+once a signal is older than `live.max_signal_age_bars` (a late market entry is
+not the validated next-open fill). `scan.align_to_bar: false` (or `--poll N`)
+restores the legacy fixed-interval loop.
+
+A full `LiveTrader.step()` runs in this exact order:
 
 1. **Kill switch first.** If `live.kill_switch_file` exists, flatten the whole
    book and halt. Checked before anything else so an operator can always stop it.

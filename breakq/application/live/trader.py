@@ -35,12 +35,13 @@ import logging
 import os
 import time
 from collections.abc import Callable
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 from rich.console import Console
 from rich.table import Table
 
 from breakq.shared.config import EngineConfig
+from breakq.shared.timeframes import tf_seconds
 from breakq.domain.models import dir_sign
 from breakq.domain.execution import OrderPlanner, Reconciler, client_order_id
 from breakq.domain.execution.orders import (
@@ -49,6 +50,9 @@ from breakq.domain.execution.orders import (
 from breakq.domain.narration import MarketAnalyst
 from breakq.domain.risk import LossGuard
 from breakq.domain.telemetry import NullLedgerWriter
+from breakq.application.scanning.cadence import (
+    MANAGE, MAX_RESCANS_PER_BAR, RESCAN, SIGNAL, CycleScheduler, sleep_until,
+)
 
 log = logging.getLogger(__name__)
 
@@ -59,13 +63,17 @@ class LiveTrader:
     def __init__(self, scanner, broker, cfg: EngineConfig, *, store=None,
                  console: Console | None = None, ledger=None,
                  events: Callable[[str], None] | None = None,
-                 dry_run: bool = True):
+                 dry_run: bool = True, clock=None):
         self.scanner = scanner
         self.broker = broker
         self.cfg = cfg
         self.store = store
         self.console = console or Console()
         self.ledger = ledger or NullLedgerWriter()
+        # Injectable wall clock (aware UTC): the cycle cadence, the loss-guard
+        # time base and the stale-signal gate all read it, so they are
+        # deterministic under test.
+        self.clock = clock or (lambda: datetime.now(timezone.utc))
         # Console-free lifecycle sink (injected by the composition root): the CLI
         # binds it to the persistent session log so every entry/exit/guard action
         # is a greppable audit trail, while the rich console renders its own live
@@ -80,7 +88,9 @@ class LiveTrader:
         # arithmetic).  Pure observability — never touches a trading decision.
         self.analyst = MarketAnalyst() if cfg.live.narration else None
         self._consec_errors = 0
-        self._cycle = 0
+        self._cycle = 0          # full (signal) cycles — the journal's cycle number
+        self._manage_cycles = 0  # management-only sweeps between bar closes
+        self._sched: CycleScheduler | None = None   # set by run()
         self.halted = False
 
         snap = broker.account_snapshot()
@@ -207,23 +217,83 @@ class LiveTrader:
                 f"trend filter stays inactive until they fill): {cold}")
             log.warning("cold symbols after warmup: %s", cold)
 
+    # ── time base ─────────────────────────────────────────────────────────────
+    def _clock_offset(self) -> float:
+        provider = getattr(self.scanner, "provider", None)
+        return float(getattr(provider, "clock_offset_s", 0.0) or 0.0)
+
+    def _provider_now(self) -> datetime:
+        """The wall clock shifted onto the data provider's bar-stamping clock —
+        the single monotonic time base for the loss guard's day rollover (full
+        and manage cycles must share one base or the daily anchor would reset
+        on every alternation; an MT5 server's day also approximates the prop
+        firm's own daily-reset day, while Binance stays plain UTC)."""
+        return self.clock() + timedelta(seconds=self._clock_offset())
+
     # ── one cycle ─────────────────────────────────────────────────────────────
-    def step(self) -> None:
+    def _check_kill_switch(self) -> bool:
+        """Flatten + halt when the kill-switch file exists.  Checked first on
+        EVERY cycle (full and manage) so an operator stop lands within one
+        manage interval, not one bar."""
+        if not self._kill_switch_tripped():
+            return False
+        self.console.print("[bold red]KILL SWITCH[/bold red] file present: "
+                           "flattening and halting")
+        self._say(f"cycle {self._cycle}: KILL SWITCH tripped -> flatten + halt")
+        snap = self.broker.account_snapshot()
+        self._flatten_all(snap, reason="kill_switch")
+        self.halted = True
+        self._persist()
+        return True
+
+    def _check_guard(self, snap):
+        """Evaluate the loss lines on the broker's REAL equity; flatten + halt
+        on a breach.  Returns the (possibly refreshed) snapshot."""
+        decision = self.guard.evaluate(self._provider_now(), snap.equity)
+        if decision.flatten:
+            if self.analyst is not None:
+                self._say(self.analyst.guard_trip(self.guard, snap.equity,
+                                                  decision.reason))
+            else:
+                self._say(f"cycle {self._cycle}: LOSS GUARD {decision.reason} "
+                          f"at equity {snap.equity:,.2f} -> flatten + halt new "
+                          "entries")
+            self._flatten_all(snap, reason=decision.reason)
+            snap = self.broker.account_snapshot()
+            self.guard.settle(snap.equity)
+            self.console.print(f"[bold red]LOSS GUARD[/bold red] {decision.reason}: "
+                               "book flattened, new entries halted")
+        return snap
+
+    def step(self, *, manage_only: bool = False, sync_to_bar: bool = False) -> None:
+        """One cycle.  A FULL cycle scans and may enter (once per closed bar in
+        aligned mode); a MANAGE cycle watches only the risk truth that moves
+        tick-by-tick between bar closes — kill switch, venue fills / naked
+        stops (reconcile), and the loss guard on real account equity — and by
+        design cannot scan or open anything."""
+        if manage_only:
+            self._manage_cycles += 1
+            if self._check_kill_switch():
+                return
+            snap = self.broker.account_snapshot()
+            self._reconcile(snap, self.scanner.last_frames)
+            snap = self._check_guard(snap)
+            self._persist()
+            log.debug("manage sweep %d | equity %.2f | free %.2f | open %d",
+                      self._manage_cycles, snap.equity, snap.available_balance,
+                      len(snap.live_positions()))
+            return
+
         cfg = self.cfg
         self._cycle += 1
         # 1) kill switch (always first)
-        if self._kill_switch_tripped():
-            self.console.print("[bold red]KILL SWITCH[/bold red] file present: "
-                               "flattening and halting")
-            self._say(f"cycle {self._cycle}: KILL SWITCH tripped -> flatten + halt")
-            snap = self.broker.account_snapshot()
-            self._flatten_all(snap, reason="kill_switch")
-            self.halted = True
-            self._persist()
+        if self._check_kill_switch():
             return
 
-        # 2) scan (same pipeline as backtest/paper)
-        signals = self.scanner.scan_once()
+        # 2) scan (same pipeline as backtest/paper).  The kwarg is only passed
+        #    when syncing so simple scanner stand-ins keep working unchanged.
+        signals = (self.scanner.scan_once(sync_to_bar=True) if sync_to_bar
+                   else self.scanner.scan_once())
         frames = self.scanner.last_frames
         last_price = {s: float(f["close"].iloc[-1]) for s, f in frames.items()}
         diagnostics = getattr(self.scanner, "last_diagnostics", None)
@@ -242,6 +312,11 @@ class LiveTrader:
         else:
             self._say(f"cycle {self._cycle}: scan -> no qualifying setups "
                       f"across {len(frames)} symbol(s)")
+        laggards = getattr(self.scanner, "last_laggards", None)
+        if laggards:
+            self._say(f"bar sync: {', '.join(sorted(laggards))} had not published "
+                      "the freshly closed bar — evaluated their previous bar; an "
+                      "early rescan is scheduled")
 
         # 3) settle fills: advance the in-memory exchange with the new marks so
         #    resting brackets fire (a real venue already did this — no-op).
@@ -256,24 +331,10 @@ class LiveTrader:
         self._reconcile(snap, frames)
 
         # 5) loss guard on REAL equity
-        now_ts = max(frames.values(), key=len).index[-1] if frames else \
-            datetime.now(timezone.utc)
-        decision = self.guard.evaluate(now_ts, snap.equity)
-        if decision.flatten:
-            if self.analyst is not None:
-                self._say(self.analyst.guard_trip(self.guard, snap.equity,
-                                                  decision.reason))
-            else:
-                self._say(f"cycle {self._cycle}: LOSS GUARD {decision.reason} "
-                          f"at equity {snap.equity:,.2f} -> flatten + halt new "
-                          "entries")
-            self._flatten_all(snap, reason=decision.reason)
-            snap = self.broker.account_snapshot()
-            self.guard.settle(snap.equity)
-            self.console.print(f"[bold red]LOSS GUARD[/bold red] {decision.reason}: "
-                               "book flattened, new entries halted")
+        snap = self._check_guard(snap)
 
-        # 6) trail server-side stops
+        # 6) trail server-side stops (closed-bar chandelier — new data arrives
+        #    only on full cycles, so manage cycles never move a stop)
         if cfg.live.trail_enabled:
             self._trail(snap, frames)
 
@@ -292,21 +353,25 @@ class LiveTrader:
         max_open = cfg.live.max_open_positions or cfg.risk.max_open_positions
         live = snap.live_positions()
         gross = sum(p.notional for p in live.values())
+        next_close = (self._sched.next_signal_time(self.clock())
+                      if self._sched is not None and self._sched.align else None)
         if self.analyst is not None:
             self._say(self.analyst.heartbeat(
                 self._cycle, equity=snap.equity, free=snap.available_balance,
                 n_open=len(live), max_open=max_open, gross=gross,
                 guard=self.guard, entries_halted=self.guard.entries_blocked,
-                gross_cap=cfg.live.max_gross_exposure))
+                gross_cap=cfg.live.max_gross_exposure, next_close=next_close))
         else:
             self._say(
                 "cycle {n} done | equity {eq:,.2f} | free {fr:,.2f} | open {no}/{mx} "
-                "| gross {gr:,.0f} ({lev:.2f}x) | throttle {th:.2f}{halt}".format(
+                "| gross {gr:,.0f} ({lev:.2f}x) | throttle {th:.2f}{halt}{nxt}".format(
                     n=self._cycle, eq=snap.equity, fr=snap.available_balance,
                     no=len(live), mx=max_open, gr=gross,
                     lev=(gross / snap.equity if snap.equity > 0 else 0.0),
                     th=self.guard.throttle_scale(snap.equity),
-                    halt=" | ENTRIES HALTED" if self.guard.entries_blocked else ""))
+                    halt=" | ENTRIES HALTED" if self.guard.entries_blocked else "",
+                    nxt=(f" | next signal scan {next_close:%H:%M:%S} UTC"
+                         if next_close is not None else "")))
 
     # ── reconciliation actions ────────────────────────────────────────────────
     def _reconcile(self, snap, frames) -> None:
@@ -463,6 +528,23 @@ class LiveTrader:
                 continue
             if sig.symbol in live or sig.symbol in self.managed:
                 continue
+            # Stale-signal gate: the backtest fills at the NEXT OPEN, i.e.
+            # seconds after the signal bar closes.  A signal whose bar closed
+            # much longer ago (a restart mid-bar, a long feed outage) is a
+            # different trade than the one that was validated — refuse it.
+            max_age = cfg.live.max_signal_age_bars
+            if max_age > 0:
+                tf_s = tf_seconds(sig.timeframe)
+                bar_close = sig.ts + timedelta(seconds=tf_s)
+                age_s = (self._provider_now() - bar_close).total_seconds()
+                if age_s > max_age * tf_s:
+                    self._event("BLOCKED", symbol=sig.symbol, reason="stale_signal")
+                    self._say(
+                        f"BLOCKED {sig.symbol}: stale signal — its bar closed "
+                        f"{age_s / 60:.0f} min ago, past the entry window of "
+                        f"{max_age:.2f} bars ({max_age * tf_s / 60:.0f} min); a "
+                        "late market entry would not be the validated next-open fill")
+                    continue
             if len(live) >= max_open:
                 self._say(f"BLOCKED {sig.symbol}: at max_open_positions ({max_open})")
                 break
@@ -655,18 +737,35 @@ class LiveTrader:
 
     # ── run loop ───────────────────────────────────────────────────────────────
     def run(self, poll_seconds: int | None = None, once: bool = False) -> None:
-        poll = poll_seconds or self.cfg.live.poll_seconds or self.cfg.scan.poll_seconds
+        """The live loop.  Bar-aligned by default: a FULL cycle (scan -> enter)
+        fires once per bar close (+grace, on the provider's clock), MANAGE
+        sweeps watch the venue every ``live.manage_poll_seconds`` in between,
+        laggard bars trigger an early rescan, and failed cycles retry on a
+        jittered exponential backoff.  An explicit *poll_seconds* (the CLI
+        --poll) forces the legacy fixed-interval loop of full cycles."""
+        cfg = self.cfg
+        align = cfg.scan.align_to_bar and not poll_seconds
+        self._sched = CycleScheduler(
+            cfg.scan.timeframe, align=align,
+            grace_s=cfg.scan.bar_close_grace_s,
+            manage_every_s=float(cfg.live.manage_poll_seconds),
+            poll_s=poll_seconds or cfg.live.poll_seconds or cfg.scan.poll_seconds,
+            offset_fn=self._clock_offset)
+        kind = SIGNAL          # the startup cycle is always a full assessment
+        rescans = 0
+        pending_rescan = False
         while True:
-            started = time.time()
+            started = self.clock()
             try:
-                self.step()
+                self.step(manage_only=(kind == MANAGE),
+                          sync_to_bar=align and kind != MANAGE)
                 self._consec_errors = 0
             except Exception:  # noqa: BLE001 - the loop must survive transient errors
                 self._consec_errors += 1
                 log.exception("live cycle failed (%d consecutive)", self._consec_errors)
                 if once:
                     raise
-                if self._consec_errors >= self.cfg.live.max_consecutive_errors:
+                if self._consec_errors >= cfg.live.max_consecutive_errors:
                     self.console.print(
                         "[bold red]CIRCUIT BREAKER[/bold red] too many consecutive "
                         "errors; attempting a safety flatten and halting")
@@ -675,9 +774,24 @@ class LiveTrader:
                     except Exception:  # noqa: BLE001
                         log.exception("safety flatten failed")
                     raise
+                # retry the SAME kind of cycle after a jittered backoff
+                time.sleep(self._sched.backoff_s(self._consec_errors))
+                continue
             if self.halted:
                 self.console.print("[dim]halted.[/dim]")
                 return
             if once:
                 return
-            time.sleep(max(1.0, poll - (time.time() - started)))
+            if kind != MANAGE:
+                # rescan bookkeeping happens only on full cycles: a bar-close
+                # cycle resets the budget, each executed rescan consumes it.
+                rescans = rescans + 1 if kind == RESCAN else 0
+                pending_rescan = (bool(getattr(self.scanner, "last_laggards", None))
+                                  and rescans < MAX_RESCANS_PER_BAR)
+            # Legacy fixed polling anchors on the cycle START (start-to-start =
+            # poll, as before); aligned wakes are absolute boundaries.
+            anchor = self.clock() if align else started
+            wake, kind = self._sched.next_wake(anchor, rescan=pending_rescan)
+            log.debug("next %s cycle at %s", kind,
+                      wake.strftime("%Y-%m-%d %H:%M:%S UTC"))
+            sleep_until(wake)

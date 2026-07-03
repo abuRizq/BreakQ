@@ -438,10 +438,12 @@ class _FrameProvider:
 
 
 def _fresh_breakout_df():
-    """Engineered breakout dataframe re-indexed to end 'now' so the
-    scanner's staleness check passes."""
+    """Engineered breakout dataframe re-indexed so its LAST row is the newest
+    CLOSED 1h bar (open one hour before the current boundary): fresh enough for
+    the staleness check, and genuinely closed so the candle-hygiene gate keeps
+    it (a bar opening at the current hour is still forming)."""
     df = make_breakout_df(n=300)
-    end = pd.Timestamp.now(tz="UTC").floor("1h")
+    end = pd.Timestamp.now(tz="UTC").floor("1h") - pd.Timedelta(hours=1)
     df.index = pd.date_range(end=end, periods=len(df), freq="1h")
     return df
 

@@ -232,8 +232,17 @@ class SyntheticProvider(DataProvider):
             idx = pd.date_range(end=end, periods=limit, freq=freq, tz="UTC")
             n = limit
         else:
-            now = pd.Timestamp.now(tz="UTC")
-            idx = pd.date_range(end=now, periods=limit, freq="4h")
+            # Latest-window path: emit well-formed CLOSED candles — spaced by
+            # the *requested* timeframe and stamped (by open) on bar-clock
+            # boundaries, ending at the newest closed bar.  The live hygiene
+            # gate (domain.candles) rightly rejects a bar stamped "now": it
+            # would still be forming.
+            from breakq.shared.timeframes import tf_seconds
+            step_s = tf_seconds(timeframe)
+            now_s = int(pd.Timestamp.now(tz="UTC").timestamp())
+            last_open_s = (now_s // step_s) * step_s - step_s
+            idx = pd.date_range(end=pd.Timestamp(last_open_s, unit="s", tz="UTC"),
+                                periods=limit, freq=pd.Timedelta(seconds=step_s))
             n = limit
 
         steps = rng.standard_normal(n) * 0.01
@@ -265,6 +274,11 @@ class CachedProvider(DataProvider):
         market = getattr(provider, "market", "")
         self.market = market
         self._market_tag = f"_{market}" if market and market != "spot" else ""
+
+    @property
+    def clock_offset_s(self) -> float:
+        """The wrapped provider's bar-stamping clock offset (see DataProvider)."""
+        return getattr(self.provider, "clock_offset_s", 0.0)
 
     def fetch_ohlcv(
         self,

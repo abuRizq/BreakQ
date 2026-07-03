@@ -51,12 +51,23 @@ execution:
     gap_multiplier: 2.0       # fixed (not exponential) penalty when a gap blows through a stop
 
 scan:
-  provider: binance           # binance | yahoo | synthetic
+  provider: binance           # binance | yahoo | synthetic | mt5
   symbols: [BTCUSDT, ETHUSDT, SOLUSDT, BNBUSDT, XRPUSDT, ADAUSDT, DOGEUSDT, AVAXUSDT, LINKUSDT, DOTUSDT]
   timeframe: 4h               # 1m 5m 15m 30m 1h 4h 1d ...
   lookback_bars: 420          # keep >= 210 so the EMA-200 trend filter is active
-  poll_seconds: 300
+  poll_seconds: 300           # LEGACY fixed-poll interval; used only when align_to_bar is off (or --poll is passed)
   cooldown_bars: 12           # suppress repeat signals per (symbol, strategy, direction)
+  # ── candle-clock cadence (see breakq/application/scanning/cadence.py) ──
+  # Signals exist only on CLOSED bars, so the live loops schedule full scans on
+  # the bar-close boundary (+grace) instead of blind fixed polling: a new candle
+  # is evaluated seconds after it closes (not up to poll_seconds late), and the
+  # same closed bar is never redundantly re-scanned ~47x per 4h bar.  Boundaries
+  # follow the provider's clock (an MT5 server stamps bars in its own timezone;
+  # the provider estimates that offset automatically from the freshest tick).
+  align_to_bar: true          # false => the legacy fixed poll_seconds loop
+  bar_close_grace_s: 10.0     # wait after the close for the venue to publish the candle
+  bar_sync_retries: 5         # in-cycle re-fetches for symbols whose new bar hasn't arrived
+  bar_sync_backoff_s: 3.0     # pause between those re-fetches
 
 backtest:
   initial_equity: 100000.0

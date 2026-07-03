@@ -329,12 +329,20 @@ def cmd_scan(cfg: EngineConfig, args) -> int:
     return 0
 
 
+def _cadence_label(cfg: EngineConfig, poll_arg) -> str:
+    """Human description of the loop cadence (see application/scanning/cadence)."""
+    if cfg.scan.align_to_bar and not poll_arg:
+        return (f"aligned to {cfg.scan.timeframe} bar closes "
+                f"(+{cfg.scan.bar_close_grace_s:.0f}s grace)")
+    return f"fixed poll every {poll_arg or cfg.scan.poll_seconds}s (legacy)"
+
+
 def cmd_run(cfg: EngineConfig, args) -> int:
     ledger = _make_ledger(cfg, "scan")
     scanner = _build_scanner(cfg, ledger=ledger)
     console.print(
-        f"Scanning {len(cfg.scan.symbols)} symbols on {cfg.scan.timeframe} "
-        f"every {args.poll or cfg.scan.poll_seconds}s. Ctrl+C to stop."
+        f"Scanning {len(cfg.scan.symbols)} symbols on {cfg.scan.timeframe}, "
+        f"{_cadence_label(cfg, args.poll)}. Ctrl+C to stop."
     )
     try:
         scanner.run_loop(poll_seconds=args.poll, once=args.once)
@@ -354,7 +362,8 @@ def cmd_paper(cfg: EngineConfig, args) -> int:
         ledger=ledger,
     )
     console.print(
-        f"Paper trading {len(cfg.scan.symbols)} symbols on {cfg.scan.timeframe}; "
+        f"Paper trading {len(cfg.scan.symbols)} symbols on {cfg.scan.timeframe}, "
+        f"{_cadence_label(cfg, args.poll)}; "
         f"state persists in {cfg.paths.db_path}. Ctrl+C to stop."
     )
     try:
@@ -443,9 +452,13 @@ def cmd_live(cfg: EngineConfig, args) -> int:
     confirmation gate.
     """
     with _live_trader(cfg, args) as (trader, dry_run):
+        manage_txt = (f", management sweep every {cfg.live.manage_poll_seconds}s"
+                      if cfg.scan.align_to_bar and not args.poll
+                      and cfg.live.manage_poll_seconds > 0 else "")
         console.print(
             f"[bold]Live trader[/bold] [{_live_mode_label(cfg, dry_run)}] — "
             f"{len(cfg.scan.symbols)} symbols on {cfg.scan.timeframe}, "
+            f"{_cadence_label(cfg, args.poll)}{manage_txt}, "
             f"broker={trader.broker.name}. Ctrl+C to stop."
         )
         try:
@@ -1027,12 +1040,16 @@ def main(argv: list[str] | None = None) -> int:
 
     p_run = sub.add_parser("run", help="continuous signal scanning loop")
     _add_common(p_run)
-    p_run.add_argument("--poll", type=int, help="seconds between scans")
+    p_run.add_argument("--poll", type=int,
+                       help="legacy fixed poll: seconds between scans "
+                            "(default: aligned to bar closes)")
     p_run.add_argument("--once", action="store_true")
 
     p_paper = sub.add_parser("paper", help="live paper-trading loop")
     _add_common(p_paper)
-    p_paper.add_argument("--poll", type=int, help="seconds between cycles")
+    p_paper.add_argument("--poll", type=int,
+                         help="legacy fixed poll: seconds between cycles "
+                              "(default: aligned to bar closes)")
     p_paper.add_argument("--once", action="store_true")
     p_paper.add_argument("--equity", type=float, help="reset paper equity to this amount")
 
@@ -1040,7 +1057,10 @@ def main(argv: list[str] | None = None) -> int:
         "live", help="LIVE trading via a broker (dry-run by default; real orders need --live)")
     _add_common(p_live)
     _add_live_flags(p_live)
-    p_live.add_argument("--poll", type=int, help="seconds between cycles")
+    p_live.add_argument("--poll", type=int,
+                        help="legacy fixed poll: seconds between full cycles "
+                             "(default: bar-close-aligned scans + "
+                             "manage sweeps every live.manage_poll_seconds)")
     p_live.add_argument("--once", action="store_true")
 
     p_flat = sub.add_parser("flatten", help="emergency: cancel all orders + close all positions")

@@ -251,8 +251,18 @@ class LiveConfig:
     max_retries: int = 3
     weight_limit: int = 2400
     dry_run_equity: float = 10_000.0   # starting equity for the dry-run FakeBroker
-    # ── lifecycle ──
-    poll_seconds: int = 0              # 0 => fall back to scan.poll_seconds
+    # ── lifecycle / cycle cadence ──
+    poll_seconds: int = 0              # legacy fixed-poll interval (0 => scan.poll_seconds); only used when bar alignment is off (scan.align_to_bar / --poll)
+    # Management-only cycles between bar closes (bar-aligned mode): no scan, no
+    # entries — just the risk truth that moves tick-by-tick (kill switch,
+    # venue-fill reconciliation, naked-stop re-arm, the loss guard on REAL
+    # account equity).  Signals still fire once per closed bar.  0 => off.
+    manage_poll_seconds: int = 60
+    # Refuse to ENTER on a signal whose bar closed more than this fraction of a
+    # bar ago (0 => off).  A healthy aligned loop enters seconds after the
+    # close — the live twin of the backtest's next-open fill; a restart hours
+    # into a bar must not market-chase a breakout that has already run.
+    max_signal_age_bars: float = 0.75
     reconcile_on_start: bool = True    # adopt/clean exchange state before the first cycle
     trail_enabled: bool = True         # ratchet the server-side stop (chandelier)
     protect_orphans: bool = True       # arm a protective stop on an untracked live position
@@ -277,8 +287,21 @@ class ScanConfig:
     symbols: list = field(default_factory=lambda: list(DEFAULT_SYMBOLS))
     timeframe: str = "4h"
     lookback_bars: int = 420            # bars fetched per scan (>=210 for trend filter)
-    poll_seconds: int = 300
+    poll_seconds: int = 300             # legacy fixed-poll interval; only used when align_to_bar is off (or --poll is passed)
     cooldown_bars: int = 12             # min bars between repeat signals per (sym, strat, dir)
+    # ── candle-clock cadence ──
+    # Signals exist only on CLOSED bars, so the loops schedule full scans on the
+    # bar-close boundary (+grace) instead of blind fixed polling: a new candle
+    # is evaluated seconds after it closes (not up to poll_seconds late) and the
+    # same closed bar is never redundantly re-scanned ~47x per 4h bar.  Bar
+    # boundaries follow the provider's clock (see DataProvider.clock_offset_s).
+    align_to_bar: bool = True           # scan on bar closes; false => legacy fixed polling
+    bar_close_grace_s: float = 10.0     # wait after the close for the venue to publish the candle
+    # In-cycle bar synchronization: after a close, symbols whose new bar hasn't
+    # been published yet are re-fetched (retries x backoff) so the whole
+    # cross-section — and its relative-strength ranking — evaluates one bar.
+    bar_sync_retries: int = 5           # re-fetch attempts for laggard symbols
+    bar_sync_backoff_s: float = 3.0     # pause between laggard re-fetches
     # MT5 lazily back-fills a symbol's history, so the first fetch can return a
     # short window and starve the indicator warm-up. The mt5 provider re-polls up
     # to this many times (pausing history_sync_backoff_s between attempts) so the

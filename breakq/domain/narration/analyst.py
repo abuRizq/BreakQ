@@ -414,14 +414,16 @@ class MarketAnalyst:
     def heartbeat(self, cycle: int, *, equity: float, free: float,
                   n_open: int, max_open: int, gross: float,
                   guard, entries_halted: bool = False,
-                  gross_cap: float = 0.0) -> str:
+                  gross_cap: float = 0.0, next_close=None) -> str:
         lev = gross / equity if equity > 0 else 0.0
         cap_txt = f", cap {gross_cap:.2f}×" if gross_cap and gross_cap > 0 else ""
+        nxt = (f" | next signal scan {next_close:%H:%M:%S} UTC (bar close + grace)"
+               if next_close is not None else "")
         lines = [
             f"cycle {cycle} wrap | equity {_num(equity)} (free {_num(free)}) "
             f"| positions {n_open}/{max_open} | gross exposure {_num(gross)} "
             f"({lev:.2f}× of equity{cap_txt})"
-            + (" | ENTRIES HALTED" if entries_halted else "")]
+            + (" | ENTRIES HALTED" if entries_halted else "") + nxt]
         lines.extend(self._guard_lines(guard, equity))
         return self._t("\n".join(lines))
 

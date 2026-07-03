@@ -6,6 +6,8 @@ protective bracket; a stop firing is detected and finalized with OCO cleanup;
 the kill switch and loss guard flatten the book; a naked position is re-armed;
 and the pre-trade risk gate blocks an over-exposed entry.
 """
+from datetime import datetime, timezone
+
 import pandas as pd
 import pytest
 
@@ -17,6 +19,11 @@ from breakq.domain.execution.orders import (
 from breakq.infrastructure.broker import FakeBroker
 from breakq.application.live import LiveTrader
 
+# A deterministic "now" living shortly after the programmed frames' bar close
+# (2024-01-01 00:00 + 4h), so the stale-signal gate and the loss guard see a
+# fresh signal and a single trading day.
+_NOW = datetime(2024, 1, 1, 4, 30, tzinfo=timezone.utc)
+
 
 # ── test doubles ──────────────────────────────────────────────────────────────
 class _StubScanner:
@@ -26,7 +33,7 @@ class _StubScanner:
         self.last_frames = {}
         self.store = None
 
-    def scan_once(self):
+    def scan_once(self, sync_to_bar=False):
         signals, frames = self._cycles.pop(0) if self._cycles else ([], {})
         self.last_frames = frames
         return signals
@@ -69,7 +76,8 @@ def _cfg(**live_over):
 
 
 def _trader(broker, cfg, cycles):
-    return LiveTrader(_StubScanner(cycles), broker, cfg, store=None, dry_run=True)
+    return LiveTrader(_StubScanner(cycles), broker, cfg, store=None, dry_run=True,
+                      clock=lambda: _NOW)
 
 
 # ── tests ─────────────────────────────────────────────────────────────────────
@@ -159,7 +167,7 @@ def test_loss_guard_flattens_on_daily_breach():
     # but the ~-0.55% unrealized loss trips the daily guard.
     f2 = {"BTCUSDT": _frame(26_700, 270, "2024-01-01 04:00")}
     trader = LiveTrader(_StubScanner([([_signal()], f1), ([], f2)]), broker, cfg,
-                        store=None, dry_run=True)
+                        store=None, dry_run=True, clock=lambda: _NOW)
     trader.step()
     assert broker.account_snapshot().live_positions()
     trader.step()
@@ -171,3 +179,121 @@ def test_dry_run_never_constructs_a_live_broker():
     from breakq.infrastructure.broker import build_broker
     b = build_broker(_cfg(), dry_run=True)
     assert b.is_live is False and b.name == "fake"
+
+
+# ── manage-only cycles (bar-aligned cadence) ──────────────────────────────────
+def _forbid_scanning(trader):
+    """A manage cycle must NEVER scan — make any scan attempt fail the test."""
+    def _boom(*a, **k):
+        raise AssertionError("manage cycle attempted a scan")
+    trader.scanner.scan_once = _boom
+
+
+def test_manage_cycle_finalizes_a_venue_fill_without_scanning():
+    broker = _broker()
+    f1 = {"BTCUSDT": _frame(27_000, 270, "2024-01-01 00:00")}
+    trader = _trader(broker, _cfg(), [([_signal()], f1)])
+    trader.step()                                   # full cycle: enter + bracket
+    assert broker.account_snapshot().live_positions()
+
+    # The VENUE fills the protective stop between bar closes...
+    broker.settle_marks({"BTCUSDT": 26_400.0})
+    # ...and the next manage sweep (no scan!) detects and finalizes it.
+    _forbid_scanning(trader)
+    trader.step(manage_only=True)
+    snap = broker.account_snapshot()
+    assert snap.live_positions() == {}
+    assert snap.open_orders == ()                   # OCO siblings cancelled
+    assert "BTCUSDT" not in trader.managed
+
+
+def test_manage_cycle_trips_the_loss_guard_on_real_equity():
+    broker = _broker()
+    cfg = _cfg()
+    cfg.risk.daily_brake.enabled = True
+    cfg.risk.daily_brake.daily_halt_loss = 0.005
+    f1 = {"BTCUSDT": _frame(27_000, 270, "2024-01-01 00:00")}
+    trader = LiveTrader(_StubScanner([([_signal()], f1)]), broker, cfg,
+                        store=None, dry_run=True, clock=lambda: _NOW)
+    trader.step()
+    assert broker.account_snapshot().live_positions()
+
+    # equity bleeds intrabar (above the stop, so no venue fill) — the manage
+    # sweep sees the real marked equity and trips the daily line within one
+    # sweep interval instead of waiting for the next bar close.
+    broker.set_mark("BTCUSDT", 26_700.0)
+    _forbid_scanning(trader)
+    trader.step(manage_only=True)
+    assert broker.account_snapshot().live_positions() == {}
+    assert trader.guard.entries_blocked
+
+
+def test_manage_cycle_honors_the_kill_switch(tmp_path):
+    ksf = tmp_path / "STOP"
+    broker = _broker()
+    f1 = {"BTCUSDT": _frame(27_000, 270, "2024-01-01 00:00")}
+    trader = _trader(broker, _cfg(kill_switch_file=str(ksf)), [([_signal()], f1)])
+    trader.step()
+    ksf.write_text("stop")
+    _forbid_scanning(trader)
+    trader.step(manage_only=True)
+    assert broker.account_snapshot().live_positions() == {}
+    assert trader.halted is True
+
+
+# ── stale-signal entry gate ───────────────────────────────────────────────────
+def test_stale_signal_is_refused():
+    """A restart hours into the bar must not market-chase an old breakout: the
+    signal's bar closed 04:00; at 08:00 (1 bar late > 0.75-bar window) the
+    entry is refused."""
+    broker = _broker()
+    f1 = {"BTCUSDT": _frame(27_000, 270, "2024-01-01 00:00")}
+    late = datetime(2024, 1, 1, 8, 0, tzinfo=timezone.utc)
+    trader = LiveTrader(_StubScanner([([_signal()], f1)]), broker, _cfg(),
+                        store=None, dry_run=True, clock=lambda: late)
+    trader.step()
+    assert broker.account_snapshot().live_positions() == {}
+    assert "BTCUSDT" not in trader.managed
+
+
+def test_run_loop_interleaves_manage_sweeps_between_bar_closes(tmp_path, monkeypatch):
+    """The continuous loop: a startup FULL cycle, then manage sweeps every 60s
+    until the next bar close.  Driven on a fake clock (the patched sleep just
+    advances it); the kill switch ends the loop through a manage sweep."""
+    broker = _broker()
+    f1 = {"BTCUSDT": _frame(27_000, 270, "2024-01-01 00:00")}
+    ksf = tmp_path / "STOP"
+    cfg = _cfg(kill_switch_file=str(ksf), manage_poll_seconds=60)
+    state = {"now": _NOW}
+    trader = LiveTrader(_StubScanner([([_signal()], f1)]), broker, cfg,
+                        store=None, dry_run=True, clock=lambda: state["now"])
+
+    wakes = []
+
+    def _fake_sleep_until(when):
+        state["now"] = when
+        wakes.append(when)
+        if len(wakes) >= 3:
+            ksf.write_text("stop")      # end the loop via the kill switch
+
+    monkeypatch.setattr("breakq.application.live.trader.sleep_until",
+                        _fake_sleep_until)
+    trader.run()
+
+    assert trader.halted is True
+    assert broker.account_snapshot().live_positions() == {}    # kill flattened
+    # the startup cycle entered; the interleaved wakes are 60s manage sweeps
+    # (the next 4h close at 08:00:10 is far away)
+    assert trader._cycle == 1 and trader._manage_cycles >= 2
+    assert (wakes[1] - wakes[0]).total_seconds() == pytest.approx(60.0)
+
+
+def test_stale_gate_can_be_disabled():
+    broker = _broker()
+    f1 = {"BTCUSDT": _frame(27_000, 270, "2024-01-01 00:00")}
+    late = datetime(2024, 1, 1, 8, 0, tzinfo=timezone.utc)
+    trader = LiveTrader(_StubScanner([([_signal()], f1)]), broker,
+                        _cfg(max_signal_age_bars=0.0),
+                        store=None, dry_run=True, clock=lambda: late)
+    trader.step()
+    assert broker.account_snapshot().live_positions()

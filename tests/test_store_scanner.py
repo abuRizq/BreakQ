@@ -81,7 +81,7 @@ class _BoomScanner:
 
     store = None
 
-    def scan_once(self):
+    def scan_once(self, **kwargs):
         raise RuntimeError("simulated cycle failure")
 
 
@@ -111,7 +111,7 @@ def test_scanner_run_loop_once_propagates_failure(tmp_path):
         store=store, notifier=None,
     )
 
-    def _boom():
+    def _boom(**kwargs):
         raise RuntimeError("simulated scan failure")
 
     scanner.scan_once = _boom

@@ -27,6 +27,13 @@ class DataError(Exception):
 
 class DataProvider:
     calendar: str
+    # Seconds the provider's bar-stamping clock runs AHEAD of UTC (0 for UTC
+    # venues like Binance).  An MT5 broker server stamps bars in its own
+    # timezone, so its bars open/close on UTC boundaries shifted by this
+    # amount; the scanner's staleness/bar-sync math and the cycle scheduler
+    # shift by it.  Providers that can estimate it (mt5) overwrite the
+    # instance attribute; best-effort, always safe at the 0.0 default.
+    clock_offset_s: float = 0.0
 
     def fetch_ohlcv(
         self,

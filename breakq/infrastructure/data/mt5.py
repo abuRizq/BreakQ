@@ -67,9 +67,21 @@ class MT5Provider(DataProvider):
         "12h": "TIMEFRAME_H12", "1d": "TIMEFRAME_D1", "1w": "TIMEFRAME_W1",
     }
 
+    # Broker server timezones sit on half-hour multiples; an offset estimate is
+    # only trusted when the raw tick-vs-local delta is this close to one (a
+    # stale tick from a quiet/closed market misses the grid and is rejected).
+    _OFFSET_STEP_S = 1800.0
+    _OFFSET_TOL_S = 180.0
+    _OFFSET_MAX_S = 26 * 3600.0
+
     def __init__(self, mt5=None, *, initialize: bool = True,
                  sync_attempts: int = 8, sync_backoff_s: float = 0.75):
         self.calendar = "24/5"   # FX/CFD week (closed weekends) — informational
+        # Estimated broker-server clock offset vs UTC (see DataProvider port):
+        # MT5 stamps bars in *server* time, so the bar clock (staleness,
+        # bar-close alignment, expected-bar sync) must shift by this.  Refined
+        # from the freshest tick on every fetch; 0.0 until first estimated.
+        self.clock_offset_s = 0.0
         self._mt5 = mt5
         self._initialized = False
         # History-sync retry budget (see the module docstring): the terminal
@@ -112,6 +124,7 @@ class MT5Provider(DataProvider):
         if not mt5.symbol_select(symbol, True):
             raise DataError(f"could not select MT5 symbol {symbol}")
         tf = self._tf(timeframe)
+        self._update_clock_offset(symbol)
 
         if start is not None or end is not None:
             lo = start.to_pydatetime() if start is not None else None
@@ -176,6 +189,34 @@ class MT5Provider(DataProvider):
                 "%s chart and scroll back to force a deeper sync)",
                 symbol, timeframe, best_n, count, self._sync_attempts, timeframe)
         return best
+
+    def _update_clock_offset(self, symbol: str) -> None:
+        """Best-effort re-estimate of the broker server clock's offset vs UTC.
+
+        MT5 stamps bars (and ticks) in the *server's* wall clock rendered as
+        epoch seconds, so ``last_tick.time - local_utc_now`` approximates the
+        server offset, biased slightly low by the age of the last tick.  The
+        estimate is only adopted when it lands near a half-hour multiple (real
+        server timezones do) within a small tolerance — a stale tick from a
+        quiet or closed market misses that grid and is ignored, keeping the
+        previous estimate.  Requires a reasonably NTP-synced local clock."""
+        tick_fn = getattr(self._mt5, "symbol_info_tick", None)
+        if not callable(tick_fn):
+            return
+        try:
+            tick = tick_fn(symbol)
+        except Exception:  # noqa: BLE001 - offset estimation must never break a fetch
+            return
+        t = float(getattr(tick, "time", 0) or 0) if tick is not None else 0.0
+        if t <= 0:
+            return
+        raw = t - time.time()
+        rounded = round(raw / self._OFFSET_STEP_S) * self._OFFSET_STEP_S
+        if abs(rounded) <= self._OFFSET_MAX_S and abs(raw - rounded) <= self._OFFSET_TOL_S:
+            if rounded != self.clock_offset_s:
+                log.info("MT5 server clock offset estimated at %+.0f min vs UTC",
+                         rounded / 60.0)
+            self.clock_offset_s = rounded
 
     def _request_backfill(self, symbol: str, timeframe: str, tf, count: int) -> None:
         """Best-effort nudge that asks the terminal to download deeper history for

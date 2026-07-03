@@ -77,8 +77,17 @@ live:
   max_retries: 3
   weight_limit: 2400
   dry_run_equity: 10000.0      # starting equity for the dry-run in-memory exchange
-  # --- lifecycle ---
-  poll_seconds: 0              # 0 => use scan.poll_seconds
+  # --- lifecycle / cycle cadence ---
+  poll_seconds: 0              # legacy fixed poll only (scan.align_to_bar handles the cadence now)
+  # Between 4h bar closes the trader runs a management-only sweep on this
+  # cadence: kill switch, venue-fill reconciliation, naked-stop re-arm, and the
+  # loss guard on the account's REAL equity.  Signals still fire once per
+  # closed bar.
+  manage_poll_seconds: 60
+  # Never market-chase a stale breakout: entries only within this fraction of a
+  # bar after the signal bar closes (the live twin of the backtest's next-open
+  # fill).  Protects a restart that lands mid-bar.
+  max_signal_age_bars: 0.75
   reconcile_on_start: true     # adopt/clean exchange state before the first cycle
   trail_enabled: true          # ratchet the server-side stop (chandelier)
   protect_orphans: true        # arm an emergency stop on any untracked live position
@@ -95,8 +104,15 @@ scan:
   symbols: [BTCUSDT, ETHUSDT, SOLUSDT, BNBUSDT, ADAUSDT, DOGEUSDT, AVAXUSDT, LINKUSDT, DOTUSDT]
   timeframe: 4h
   lookback_bars: 420           # >= 210 for the EMA-200 trend filter
-  poll_seconds: 300            # one cycle per 5 min (the 4h bar closes drive entries)
+  poll_seconds: 300            # legacy fixed poll; unused while align_to_bar is on
   cooldown_bars: 12
+  # Bar-aligned cadence (default on): the full scan fires seconds after each 4h
+  # candle closes (+grace), laggard symbols are re-fetched until the fresh bar
+  # arrives, and live.manage_poll_seconds sweeps run between closes.
+  align_to_bar: true
+  bar_close_grace_s: 10.0      # give the venue a moment to publish the closed candle
+  bar_sync_retries: 5          # in-cycle re-fetches for symbols lagging the fresh bar
+  bar_sync_backoff_s: 3.0
 
 backtest:
   initial_equity: 10000.0      # the static base for the loss guard's floor

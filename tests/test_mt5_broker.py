@@ -532,13 +532,18 @@ def test_hedging_reduce_only_with_no_position_rejected():
 
 
 # ── end-to-end through the REAL LiveTrader ────────────────────────────────────────
+# A deterministic "now" shortly after the programmed 2024-01-01 00:00 4h bar
+# closes, so the trader's stale-signal gate sees the signal as fresh.
+_NOW = pd.Timestamp("2024-01-01 04:30", tz="UTC").to_pydatetime()
+
+
 class _StubScanner:
     def __init__(self, cycles):
         self._cycles = list(cycles)
         self.last_frames = {}
         self.store = None
 
-    def scan_once(self):
+    def scan_once(self, sync_to_bar=False):
         sigs, frames = self._cycles.pop(0) if self._cycles else ([], {})
         self.last_frames = frames
         return sigs
@@ -570,7 +575,8 @@ def test_live_trader_end_to_end_on_mt5():
     frame = pd.DataFrame({"close": [27_000.0], "atr": [270.0]},
                          index=pd.DatetimeIndex([pd.Timestamp("2024-01-01", tz="UTC")]))
     scanner = _StubScanner([([_signal()], {"BTCUSD": frame})])
-    trader = LiveTrader(scanner, broker, cfg, store=None, dry_run=False)
+    trader = LiveTrader(scanner, broker, cfg, store=None, dry_run=False,
+                        clock=lambda: _NOW)
 
     trader.preflight()
     trader.step()
@@ -606,7 +612,8 @@ def test_live_trader_end_to_end_on_hedging_mt5():
     frame = pd.DataFrame({"close": [27_000.0], "atr": [270.0]},
                          index=pd.DatetimeIndex([pd.Timestamp("2024-01-01", tz="UTC")]))
     scanner = _StubScanner([([_signal()], {"BTCUSD": frame})])
-    trader = LiveTrader(scanner, broker, cfg, store=None, dry_run=False)
+    trader = LiveTrader(scanner, broker, cfg, store=None, dry_run=False,
+                        clock=lambda: _NOW)
 
     trader.preflight()
     trader.step()
@@ -704,3 +711,33 @@ def test_live_trader_preflight_warms_history():
 
     trader.preflight()
     assert warmup_calls == [(("BTCUSD", "ETHUSD"), "4h", 420)]
+
+
+def test_mt5_provider_estimates_server_clock_offset():
+    """The provider learns the broker server's clock offset from the freshest
+    tick (server-stamped epoch vs local UTC), so the bar clock — staleness,
+    bar-close alignment, expected-bar sync — can run on the SERVER's bar
+    stamps.  Only estimates near a half-hour multiple are trusted."""
+    import time as _time
+
+    fake = FakeMT5()
+    p = MT5Provider(mt5=fake)
+    assert p.clock_offset_s == 0.0
+
+    # a fresh tick from a UTC+2 server (3s of tick latency)
+    fake.symbol_info_tick = lambda sym: SimpleNamespace(
+        ask=1.0, bid=1.0, time=_time.time() + 2 * 3600.0 - 3.0)
+    p._update_clock_offset("BTCUSD")
+    assert p.clock_offset_s == 2 * 3600.0
+
+    # a stale tick (market quiet/closed) lands off the half-hour grid: rejected
+    fake.symbol_info_tick = lambda sym: SimpleNamespace(
+        ask=1.0, bid=1.0, time=_time.time() + 2 * 3600.0 - 700.0)
+    p._update_clock_offset("BTCUSD")
+    assert p.clock_offset_s == 2 * 3600.0          # unchanged
+
+    # an absurd offset (> 26h) is never adopted
+    fake.symbol_info_tick = lambda sym: SimpleNamespace(
+        ask=1.0, bid=1.0, time=_time.time() + 48 * 3600.0)
+    p._update_clock_offset("BTCUSD")
+    assert p.clock_offset_s == 2 * 3600.0          # unchanged

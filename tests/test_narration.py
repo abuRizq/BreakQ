@@ -77,7 +77,10 @@ class _FrameProvider:
 
 
 def _fresh(df: pd.DataFrame) -> pd.DataFrame:
-    end = pd.Timestamp.now(tz="UTC").floor("1h")
+    # Stamp the window so the LAST row is the newest CLOSED 1h bar (open one
+    # hour before the current boundary) — a bar opening at the current hour is
+    # still forming, and the scanner's candle-hygiene gate rightly drops it.
+    end = pd.Timestamp.now(tz="UTC").floor("1h") - pd.Timedelta(hours=1)
     df = df.copy()
     df.index = pd.date_range(end=end, periods=len(df), freq="1h")
     return df
@@ -254,6 +257,11 @@ def test_scanner_diagnostics_can_be_disabled():
 
 
 # ── 4) wiring: the LiveTrader journal ─────────────────────────────────────────
+# A deterministic "now" shortly after the programmed 2024-01-01 00:00 4h bar
+# closes, so the trader's stale-signal gate sees the signals as fresh.
+_NOW = pd.Timestamp("2024-01-01 04:30", tz="UTC").to_pydatetime()
+
+
 class _StubScanner:
     def __init__(self, cycles, diagnostics=None):
         self._cycles = list(cycles)
@@ -333,7 +341,7 @@ def test_live_journal_narrates_sizing_on_entry():
     lines = []
     trader = LiveTrader(_StubScanner([([sig], frames)], _no_setup_diag()),
                         _broker(), _live_cfg(), store=None,
-                        events=lines.append, dry_run=True)
+                        events=lines.append, dry_run=True, clock=lambda: _NOW)
     trader.step()
     text = "\n".join(lines)
     assert "SIGNAL BTCUSDT long" in text                 # the case for the trade
@@ -359,7 +367,7 @@ def test_live_journal_narrates_loss_guard_trip():
     lines = []
     trader = LiveTrader(_StubScanner([([sig], f1), ([], f2)], _no_setup_diag()),
                         _broker(), cfg, store=None, events=lines.append,
-                        dry_run=True)
+                        dry_run=True, clock=lambda: _NOW)
     trader.step()
     trader.step()
     text = "\n".join(lines)

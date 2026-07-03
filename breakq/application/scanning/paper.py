@@ -11,6 +11,7 @@ from __future__ import annotations
 import json
 import logging
 import time
+from datetime import datetime, timezone
 
 from rich.console import Console
 from rich.table import Table
@@ -27,6 +28,7 @@ from breakq.domain.telemetry.snapshot import (
 )
 from breakq.domain.telemetry import NullLedgerWriter
 from breakq.shared.timeframes import tf_seconds
+from .cadence import MAX_RESCANS_PER_BAR, RESCAN, CycleScheduler, sleep_until
 from .scanner import Scanner
 
 log = logging.getLogger(__name__)
@@ -104,8 +106,10 @@ class PaperTrader:
                     f"{trade.symbol} pnl {trade.pnl:,.2f}"
                 )
 
-    def step(self) -> None:
-        signals = self.scanner.scan_once()
+    def step(self, *, sync_to_bar: bool = False) -> None:
+        # The kwarg is only passed when syncing so scanner stand-ins keep working.
+        signals = (self.scanner.scan_once(sync_to_bar=True) if sync_to_bar
+                   else self.scanner.scan_once())
         frames = self.scanner.last_frames
         last_price = {sym: float(f["close"].iloc[-1]) for sym, f in frames.items()}
 
@@ -240,18 +244,44 @@ class PaperTrader:
         self.console.print(table)
 
     def run(self, poll_seconds: int | None = None, once: bool = False) -> None:
-        poll = poll_seconds or self.cfg.scan.poll_seconds
+        """Continuous paper trading.  Bar-aligned by default: positions only
+        change on closed bars, so one full cycle per bar close (+grace) is the
+        complete cadence — with early rescans while laggard symbols persist and
+        exponential backoff on errors.  An explicit *poll_seconds* (the CLI
+        --poll) forces the legacy fixed-interval loop."""
+        align = self.cfg.scan.align_to_bar and not poll_seconds
+        sched = CycleScheduler(
+            self.cfg.scan.timeframe, align=align,
+            grace_s=self.cfg.scan.bar_close_grace_s,
+            poll_s=poll_seconds or self.cfg.scan.poll_seconds,
+            offset_fn=lambda: getattr(self.scanner.provider, "clock_offset_s", 0.0)
+            if getattr(self.scanner, "provider", None) is not None else 0.0)
+        errors = 0
+        rescans = 0
         while True:
-            started = time.time()
+            started = datetime.now(timezone.utc)
             try:
-                self.step()
+                self.step(sync_to_bar=align)
+                errors = 0
             except Exception:  # noqa: BLE001 - the loop must survive transient errors
-                log.exception("paper cycle failed")
+                errors += 1
+                log.exception("paper cycle failed (%d consecutive)", errors)
                 if once:
                     # A one-shot run is a diagnostic/scripted probe: surface the
                     # failure (non-zero exit / JSON error envelope) instead of
                     # masking it. The continuous loop keeps surviving below.
                     raise
+                time.sleep(sched.backoff_s(errors))
+                continue
             if once:
                 return
-            time.sleep(max(1.0, poll - (time.time() - started)))
+            laggards = getattr(self.scanner, "last_laggards", None)
+            want_rescan = bool(laggards) and rescans < MAX_RESCANS_PER_BAR
+            anchor = datetime.now(timezone.utc) if align else started
+            wake, kind = sched.next_wake(anchor, rescan=want_rescan)
+            rescans = rescans + 1 if kind == RESCAN else 0
+            log.info("next paper cycle at %s (%s)",
+                     wake.strftime("%Y-%m-%d %H:%M:%S UTC"),
+                     "laggard rescan" if kind == RESCAN else
+                     ("bar close + grace" if align else "fixed poll"))
+            sleep_until(wake)
