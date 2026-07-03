@@ -61,10 +61,18 @@ TRADE_MODE_DEMO = 0
 TRADE_MODE_CONTEST = 1
 TRADE_MODE_REAL = 2
 
-# MT5 margin_mode (account_info().margin_mode): the OMS assumes ONE position per
-# symbol, which is RETAIL_NETTING (2).  RETAIL_HEDGING (0) lets several positions
-# coexist per symbol and would break reduce/close routing -> preflight refuses it.
-MARGIN_MODE_RETAIL_NETTING = 2
+# MT5 margin_mode (account_info().margin_mode), per ENUM_ACCOUNT_MARGIN_MODE:
+#   RETAIL_NETTING = 0  — one position per symbol (Binance-like)
+#   EXCHANGE       = 1  — exchange execution (not supported)
+#   RETAIL_HEDGING = 2  — several positions may coexist per symbol (FTMO's default!)
+# The OMS assumes ONE position per symbol.  For a NETTING account that is native;
+# for a HEDGING account this adapter *presents* one net position per symbol
+# (``account_snapshot`` aggregates the tickets) and closes/flattens by iterating
+# the underlying position tickets, so the OMS contract holds unchanged.  Only
+# EXCHANGE mode is refused.
+MARGIN_MODE_RETAIL_NETTING = 0
+MARGIN_MODE_EXCHANGE = 1
+MARGIN_MODE_RETAIL_HEDGING = 2
 
 # order_send retcodes we must classify (subset of the MT5 TRADE_RETCODE_* set).
 _RETCODE_DONE = frozenset({10009, 10008, 10010})  # done / placed / done-partial
@@ -119,6 +127,9 @@ class MT5Broker(Broker):
         # prompt, so default to the safe (non-live) reading until proven otherwise.
         self._demo_intent = bool(demo) if demo is not None else True
         self.is_live = not self._demo_intent
+        # RETAIL_HEDGING account? (FTMO's default).  Set at connect/preflight; the
+        # snapshot + close/flatten routing branch on it.  Default False (netting).
+        self.hedging = False
         self._connected = False
         # symbol -> dict(contract_size, volume_step, volume_min, volume_max,
         #                tick_size, digits, filling, profit_ccy, filters)
@@ -168,9 +179,12 @@ class MT5Broker(Broker):
         if not ok:
             err = mt5.last_error()
             raise AuthError(f"MT5 terminal initialize failed: {err}", code=_err_code(err))
-        if mt5.account_info() is None:
+        ai = mt5.account_info()
+        if ai is None:
             err = mt5.last_error()
             raise AuthError(f"MT5 not logged into an account: {err}", code=_err_code(err))
+        self.hedging = int(getattr(ai, "margin_mode", MARGIN_MODE_RETAIL_NETTING)) \
+            == MARGIN_MODE_RETAIL_HEDGING
         self._connected = True
 
     def close(self) -> None:
@@ -244,21 +258,36 @@ class MT5Broker(Broker):
                                        code=_err_code(mt5.last_error()))
         positions: dict[str, BrokerPosition] = {}
         synth_orders: list[OrderReport] = []
+        # Group tickets by symbol and present ONE net position per symbol.  On a
+        # netting account there is exactly one ticket per symbol (net == that
+        # ticket); on a hedging account several may coexist and are aggregated,
+        # so the OMS/Reconciler always see the "one position per symbol" contract.
+        by_sym: dict[str, list] = {}
         for p in (mt5.positions_get() or ()):
-            sym = p.symbol
+            by_sym.setdefault(p.symbol, []).append(p)
+        buy_type = int(getattr(mt5, "POSITION_TYPE_BUY", 0))
+        for sym, plist in by_sym.items():
             meta = self._symbol_meta(sym)
             contract = meta["contract_size"]
-            is_long = int(p.type) == int(getattr(mt5, "POSITION_TYPE_BUY", 0))
-            sign = 1.0 if is_long else -1.0
-            qty = sign * float(p.volume) * contract
-            mark = float(getattr(p, "price_current", 0.0)) or float(p.price_open)
+            net_units = weighted = abs_units = upnl = 0.0
+            mark = 0.0
+            for p in plist:
+                sign = 1.0 if int(p.type) == buy_type else -1.0
+                units = sign * float(p.volume) * contract
+                net_units += units
+                weighted += float(p.price_open) * abs(units)
+                abs_units += abs(units)
+                upnl += float(getattr(p, "profit", 0.0))
+                mark = float(getattr(p, "price_current", 0.0)) or float(p.price_open) or mark
+                synth_orders.extend(self._synthesise_protection(p, sym))
+            if abs(net_units) < 1e-12:
+                continue   # fully hedged flat: no net exposure to report
+            entry = weighted / abs_units if abs_units else 0.0
             positions[sym] = BrokerPosition(
-                symbol=sym, qty=qty, entry_price=float(p.price_open),
-                mark_price=mark, leverage=1.0,
-                unrealized_pnl=float(getattr(p, "profit", 0.0)),
-                liquidation_price=0.0,
+                symbol=sym, qty=net_units, entry_price=entry,
+                mark_price=mark or entry, leverage=1.0,
+                unrealized_pnl=upnl, liquidation_price=0.0,
             )
-            synth_orders.extend(self._synthesise_protection(p, sym))
         # Genuine resting pending orders (e.g. the partial-TP1 limit).
         for o in (mt5.orders_get() or ()):
             rep = self._parse_pending(o)
@@ -313,13 +342,51 @@ class MT5Broker(Broker):
                 and req.close_position:
             rep = self._attach_protection(req)
         elif req.type in (OrderType.LIMIT, OrderType.TAKE_PROFIT_MARKET):
-            rep = self._place_pending(req)
+            if self.hedging and req.reduce_only:
+                # A resting reduce-only order cannot exist on a hedging account: a
+                # pending limit there OPENS an opposite hedge rather than scaling
+                # the position out.  Skip it — the position rides on its
+                # server-side SL + final TP + the chandelier trail (which the
+                # LiveTrader activates by price on a hedging venue).  Documented
+                # divergence: no partial TP1 scale-out on hedging accounts.
+                rep = self._skip_reduce_only_pending(req)
+            else:
+                rep = self._place_pending(req)
         else:  # pragma: no cover - defensive
             raise OrderRejected(f"unsupported order shape for MT5: {req.type}")
         self._sent[req.client_order_id] = rep
         if len(self._sent) > self._SENT_CACHE_MAX:
             self._sent.popitem(last=False)   # evict the oldest id
         return rep
+
+    def _deal_request(self, symbol: str, is_buy: bool, volume: float,
+                      ref: float, fill, *, position=None,
+                      comment: str | None = None) -> dict:
+        """Build a ``TRADE_ACTION_DEAL`` request dict (shared by the netting
+        market path and the hedging close-by-ticket path)."""
+        mt5 = self._mt5
+        request = {
+            "action": mt5.TRADE_ACTION_DEAL, "symbol": symbol, "volume": volume,
+            "type": mt5.ORDER_TYPE_BUY if is_buy else mt5.ORDER_TYPE_SELL,
+            "price": ref, "deviation": self.deviation, "magic": self.magic,
+            "type_time": mt5.ORDER_TIME_GTC, "type_filling": fill,
+        }
+        if position is not None:
+            request["position"] = int(position)
+        if comment is not None:
+            request["comment"] = comment[:31]
+        return request
+
+    def _send_deal(self, request: dict, context: str):
+        """``order_send`` a deal request and guard the None (transient) case,
+        returning the raw result for retcode classification by the caller."""
+        result = self._mt5.order_send(request)
+        if result is None:
+            err = self._mt5.last_error()
+            suffix = f" {context}" if context else ""
+            raise TransientBrokerError(
+                f"MT5 order_send returned None{suffix}: {err}", code=_err_code(err))
+        return result
 
     def _place_market(self, req: OrderRequest) -> OrderReport:
         """Submit a market deal with a best-execution retry loop.
@@ -333,9 +400,13 @@ class MT5Broker(Broker):
         retried in-loop because a deal may already have landed (the reconciler
         re-arms protection next cycle).  An unsupported filling policy falls back
         to the next venue-allowed mode at the same price."""
-        mt5 = self._mt5
         meta = self._symbol_meta(req.symbol)
         is_buy = req.side is OrderSide.BUY
+        # Hedging: a reduce-only MARKET (always a full flatten in this engine) must
+        # close by position ticket, not send a naive opposite deal (which would
+        # open a new hedge leg).  Close every ticket of the symbol -> truly flat.
+        if req.reduce_only and self.hedging:
+            return self._close_hedged(req, meta)
         volume = self._to_lots(req.quantity, meta)
         if req.reduce_only:
             # Netting: an opposite deal reduces; cap to the open volume so a stale
@@ -355,20 +426,10 @@ class MT5Broker(Broker):
         for attempt in range(attempts):
             tick = self._fresh_tick(req.symbol)
             ref = float(tick.ask if is_buy else tick.bid)
-            request = {
-                "action": mt5.TRADE_ACTION_DEAL, "symbol": req.symbol,
-                "volume": volume,
-                "type": mt5.ORDER_TYPE_BUY if is_buy else mt5.ORDER_TYPE_SELL,
-                "price": ref, "deviation": self.deviation, "magic": self.magic,
-                "comment": req.client_order_id[:31],
-                "type_time": mt5.ORDER_TIME_GTC,
-                "type_filling": fills[fill_idx],
-            }
-            result = self._mt5.order_send(request)
-            if result is None:
-                err = self._mt5.last_error()
-                raise TransientBrokerError(
-                    f"MT5 order_send returned None: {err}", code=_err_code(err))
+            request = self._deal_request(
+                req.symbol, is_buy, volume, ref, fills[fill_idx],
+                comment=req.client_order_id)
+            result = self._send_deal(request, "")
             retcode = int(getattr(result, "retcode", 0))
             if retcode in _RETCODE_DONE:
                 return self._report_from_deal(req, result, volume, meta,
@@ -391,6 +452,72 @@ class MT5Broker(Broker):
         # the caller retries the whole cycle (the entry never landed).
         raise last_err or TransientBrokerError(
             f"market order for {req.symbol} unfilled after {attempts} attempt(s)")
+
+    # ── hedging-account close routing ─────────────────────────────────────────────
+    def _close_hedged(self, req: OrderRequest, meta: dict) -> OrderReport:
+        """Flatten a hedging symbol by iterating its position tickets and sending
+        an opposite DEAL bound to each (``position=ticket``).  In this engine a
+        reduce-only MARKET is always a FULL flatten (kill-switch / loss-guard /
+        ``breakq flatten``), so EVERY ticket of the symbol is closed — both legs of
+        any hedge — leaving the symbol truly flat."""
+        mt5 = self._mt5
+        contract = meta["contract_size"]
+        tickets = list(mt5.positions_get(symbol=req.symbol) or ())
+        if not tickets:
+            raise OrderRejected("reduce-only order with no position", code=-2022)
+        buy_type = int(getattr(mt5, "POSITION_TYPE_BUY", 0))
+        total_units = 0.0
+        last_px = 0.0
+        for p in tickets:
+            close_side = OrderSide.SELL if int(p.type) == buy_type else OrderSide.BUY
+            last_px = self._close_ticket(req.symbol, p, close_side, meta) or last_px
+            total_units += float(p.volume) * contract
+        return OrderReport(
+            symbol=req.symbol, client_order_id=req.client_order_id,
+            exchange_order_id=str(getattr(tickets[-1], "ticket", "") or ""),
+            side=req.side, type=OrderType.MARKET, status=OrderStatus.FILLED,
+            orig_qty=total_units, executed_qty=total_units, avg_price=last_px,
+            reduce_only=True, role=req.role, ts=datetime.now(timezone.utc),
+        )
+
+    def _close_ticket(self, symbol: str, pos, close_side: OrderSide,
+                      meta: dict) -> float:
+        """Close ONE position ticket with an opposite MARKET DEAL bound to it
+        (``position=ticket``), falling back through the venue-allowed filling
+        modes.  Returns the fill price."""
+        is_buy = close_side is OrderSide.BUY
+        fills = self._fill_sequence(meta)
+        for i, fill in enumerate(fills):
+            tick = self._fresh_tick(symbol)
+            ref = float(tick.ask if is_buy else tick.bid)
+            request = self._deal_request(
+                symbol, is_buy, float(pos.volume), ref, fill, position=pos.ticket)
+            result = self._send_deal(request, f"closing {symbol} ticket {pos.ticket}")
+            retcode = int(getattr(result, "retcode", 0))
+            if retcode in _RETCODE_DONE:
+                px = float(getattr(result, "price", 0.0) or 0.0) or ref
+                log.info("MT5 CLOSE %s ticket=%s vol=%s @ %s", symbol, pos.ticket,
+                         pos.volume, px)
+                return px
+            if retcode == _RETCODE_INVALID_FILL and i + 1 < len(fills):
+                continue                       # try the next allowed filling mode
+            raise self._error_for_retcode(retcode, result)
+        raise TransientBrokerError(
+            f"could not close {symbol} ticket {getattr(pos, 'ticket', '?')}")
+
+    def _skip_reduce_only_pending(self, req: OrderRequest) -> OrderReport:
+        """Hedging accounts have no resting reduce-only order (see place_order):
+        report it as CANCELED so the caller sees a resolved outcome and rests
+        nothing on the venue."""
+        log.info("MT5 hedging: skipping resting reduce-only %s on %s (no partial "
+                 "scale-out on a hedging account; SL + trail + final TP manage it)",
+                 req.role.value, req.symbol)
+        return OrderReport(
+            symbol=req.symbol, client_order_id=req.client_order_id,
+            exchange_order_id="", side=req.side, type=req.type,
+            status=OrderStatus.CANCELED, orig_qty=float(req.quantity or 0.0),
+            reduce_only=True, role=req.role, ts=datetime.now(timezone.utc),
+        )
 
     def _fresh_tick(self, symbol: str):
         """The freshest best bid/ask, forcing the symbol into Market Watch once if
@@ -521,12 +648,16 @@ class MT5Broker(Broker):
                 "the MT5 account is a demo/contest account; use --testnet instead."
             )
         margin_mode = int(getattr(ai, "margin_mode", MARGIN_MODE_RETAIL_NETTING))
-        if margin_mode != MARGIN_MODE_RETAIL_NETTING:
+        if margin_mode == MARGIN_MODE_EXCHANGE:
             raise BrokerError(
-                "the MT5 account is in HEDGING mode; this engine requires a "
-                "NETTING account (one position per symbol). Open a netting account "
-                "or switch the account type with the broker."
+                "the MT5 account uses EXCHANGE margin mode, which this engine does "
+                "not support; use a retail NETTING or HEDGING account."
             )
+        self.hedging = margin_mode == MARGIN_MODE_RETAIL_HEDGING
+        if self.hedging:
+            log.info("MT5 account is RETAIL_HEDGING; presenting one net position "
+                     "per symbol and closing by ticket (partial TP1 scale-out is "
+                     "disabled on hedging accounts).")
         return {
             "venue": "mt5_real" if is_real else "mt5_demo",
             "login": getattr(ai, "login", self._login),
@@ -534,7 +665,8 @@ class MT5Broker(Broker):
             "currency": getattr(ai, "currency", self.quote_asset),
             "leverage": getattr(ai, "leverage", None),
             "equity": float(ai.equity), "balance": float(ai.balance),
-            "netting": True, "trade_allowed": True,
+            "netting": not self.hedging, "hedging": self.hedging,
+            "margin_mode": margin_mode, "trade_allowed": True,
             "symbols": self._check_symbols(getattr(ai, "currency", self.quote_asset)),
         }
 
@@ -638,6 +770,18 @@ class MT5Broker(Broker):
         contract = meta["contract_size"]
         filled_lots = float(getattr(result, "volume", volume) or volume)
         fill_px = float(getattr(result, "price", 0.0) or 0.0)
+        if fill_px <= 0:
+            # Some MT5 servers (incl. the FTMO demo) return price=0 on the deal
+            # result.  Recover the execution price so trade capture (ledger/audit/
+            # managed entry) is never 0: for an OPEN, the resulting position's open
+            # price is the exact fill; for a reduce-only CLOSE the position's
+            # price_open is the *entry* (wrong for a close), so use the top-of-book
+            # quote we submitted against instead.
+            if not req.reduce_only:
+                pos = self._position(req.symbol)
+                fill_px = float(getattr(pos, "price_open", 0.0) or 0.0) if pos else 0.0
+            if fill_px <= 0:
+                fill_px = float(ref_price or 0.0)
         slip = self._slippage(req.side, ref_price, fill_px, meta)
         if ref_price > 0:
             log.info(
@@ -711,4 +855,5 @@ def _canceled(symbol: str, client_order_id: str) -> OrderReport:
 
 
 __all__ = ["MT5Broker", "TRADE_MODE_REAL", "TRADE_MODE_DEMO",
-           "MARGIN_MODE_RETAIL_NETTING"]
+           "MARGIN_MODE_RETAIL_NETTING", "MARGIN_MODE_RETAIL_HEDGING",
+           "MARGIN_MODE_EXCHANGE"]

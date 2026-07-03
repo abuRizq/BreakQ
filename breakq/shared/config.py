@@ -263,6 +263,12 @@ class LiveConfig:
     min_free_margin_frac: float = 0.05 # refuse new entries below this fraction of equity free
     max_consecutive_errors: int = 5    # halt after this many back-to-back cycle failures
     kill_switch_file: str = ""         # if this path exists: flatten everything and halt
+    # ── analyst journal (narrative intelligence) ──
+    # When on, the session log carries the desk's full written reasoning each
+    # cycle — per-symbol gate-by-gate rejection analysis, score/sizing/loss-line
+    # arithmetic — instead of one dry summary line.  Pure observability: it
+    # never alters a trading decision.
+    narration: bool = True
 
 
 @dataclass
@@ -273,6 +279,13 @@ class ScanConfig:
     lookback_bars: int = 420            # bars fetched per scan (>=210 for trend filter)
     poll_seconds: int = 300
     cooldown_bars: int = 12             # min bars between repeat signals per (sym, strat, dir)
+    # MT5 lazily back-fills a symbol's history, so the first fetch can return a
+    # short window and starve the indicator warm-up. The mt5 provider re-polls up
+    # to this many times (pausing history_sync_backoff_s between attempts) so the
+    # full warm-up window is present on the FIRST scan — the bot fires from its
+    # first candle instead of waiting ~35 days (on 4h) for bars to accumulate live.
+    history_sync_attempts: int = 8      # (mt5 only) history back-fill re-poll budget
+    history_sync_backoff_s: float = 0.75  # (mt5 only) pause between back-fill re-polls
 
 
 @dataclass

@@ -63,6 +63,53 @@ def _setup_logging(verbose: bool) -> None:
     logging.getLogger("urllib3").setLevel(logging.WARNING)
 
 
+# session-dir mode for a given command (where its persistent log file lives)
+_SESSION_MODE = {"live": "live", "flatten": "live", "reconcile": "live",
+                 "paper": "paper", "run": "scan"}
+
+# Console-free logger the LiveTrader's lifecycle sink writes to; owned here (the
+# composition root) and injected into LiveTrader as a callable, so the name lives
+# in exactly one place instead of being a magic string shared across layers.
+_EVENTS_LOGGER = "breakq.live.events"
+
+
+def _attach_session_logfile(cfg: EngineConfig, mode: str) -> str | None:
+    """Attach a persistent, rotating plain-text log file for a long-running
+    session (live / paper / run) so the bot's actions are reviewable after the
+    fact — a full timestamped trail of every cycle, fill, reconciliation and
+    error that the rich console shows only transiently.
+
+    The file handler is added to the *root* logger (capturing every module's
+    records: broker fills, reconciliation, loss-guard, errors) AND to the
+    console-free ``_EVENTS_LOGGER`` that backs the ``LiveTrader``'s injected
+    lifecycle sink — so those are persisted to the file without being
+    double-printed on the rich console.
+    """
+    import os
+    from logging.handlers import RotatingFileHandler
+    try:
+        log_dir = os.path.join(cfg.paths.sessions_dir, mode)
+        os.makedirs(log_dir, exist_ok=True)
+        stamp = datetime.now(timezone.utc).strftime("%Y%m%d")
+        path = os.path.join(log_dir, f"{mode}_{stamp}.log")
+        fh = RotatingFileHandler(path, maxBytes=10_000_000, backupCount=7,
+                                 encoding="utf-8")
+        fh.setLevel(logging.INFO)
+        fh.setFormatter(logging.Formatter(
+            "%(asctime)s %(levelname)-7s %(name)s | %(message)s",
+            datefmt="%Y-%m-%d %H:%M:%S"))
+        logging.getLogger().addHandler(fh)
+        events = logging.getLogger(_EVENTS_LOGGER)
+        events.setLevel(logging.INFO)
+        events.propagate = False   # file only — the rich console renders these itself
+        events.addHandler(fh)
+        console.print(f"[dim]session log -> {path}[/dim]")
+        return path
+    except OSError as exc:
+        log.warning("could not open session log file: %s", exc)
+        return None
+
+
 def make_provider(name: str, cfg: EngineConfig):
     if name == "binance":
         return BinanceProvider()
@@ -71,7 +118,10 @@ def make_provider(name: str, cfg: EngineConfig):
     if name == "yahoo":
         return YahooProvider()
     if name in ("mt5", "metatrader5", "ftmo"):
-        return MT5Provider()
+        return MT5Provider(
+            sync_attempts=cfg.scan.history_sync_attempts,
+            sync_backoff_s=cfg.scan.history_sync_backoff_s,
+        )
     if name == "synthetic":
         return SyntheticProvider()
     raise SystemExit(
@@ -374,7 +424,8 @@ def _live_trader(cfg: EngineConfig, args):
     ledger = _make_ledger(cfg, "live")
     scanner = _build_scanner(cfg, ledger=ledger)
     trader = LiveTrader(scanner, broker, cfg, store=scanner.store,
-                        console=console, ledger=ledger, dry_run=dry_run)
+                        console=console, ledger=ledger, dry_run=dry_run,
+                        events=logging.getLogger(_EVENTS_LOGGER).info)
     try:
         yield trader, dry_run
     finally:
@@ -1082,6 +1133,11 @@ def main(argv: list[str] | None = None) -> int:
     cfg = load_config(args.config)
     _apply_overrides(cfg, args)
     _apply_set_overrides(cfg, args)
+
+    # Persist a full timestamped log of long-running sessions (not in --json mode,
+    # which must keep stdout/stderr uncluttered for the agent channel).
+    if not json_mode and args.cmd in _SESSION_MODE:
+        _attach_session_logfile(cfg, _SESSION_MODE[args.cmd])
 
     handlers = {"scan": cmd_scan, "run": cmd_run, "paper": cmd_paper,
                 "live": cmd_live, "flatten": cmd_flatten, "reconcile": cmd_reconcile,

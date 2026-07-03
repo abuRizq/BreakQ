@@ -141,6 +141,13 @@ scan:
   lookback_bars: 420            # >= 210 for the EMA-200 trend filter
   poll_seconds: 300             # one cycle per 5 min (the 4h bar closes drive entries)
   cooldown_bars: 12
+  # Fire from the FIRST candle, not after ~35 days: MT5 back-fills a symbol's bars
+  # lazily, so the provider re-polls up to history_sync_attempts times (pausing
+  # history_sync_backoff_s between tries) until the full lookback_bars window is
+  # synced.  preflight + `breakq live` also pre-warm every symbol and report which
+  # are ready (>= 210 bars) vs still cold.  Raise attempts on a slow connection.
+  history_sync_attempts: 8
+  history_sync_backoff_s: 0.75
 
 backtest:
   initial_equity: 100000.0      # static base for the loss guard's floor (match your FTMO size)

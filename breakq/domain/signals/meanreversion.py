@@ -22,10 +22,22 @@ covered by ``test_no_lookahead_for_all_strategies``.
 """
 from __future__ import annotations
 
+import math
+
 import pandas as pd
 
 from breakq.domain.indicators import bollinger
+from breakq.domain.narration.diagnostics import GateCheck
 from .base import Strategy, clip01, hump, nz, sig01
+
+
+def _fx(x) -> str:
+    """NaN-safe price formatting for gate narration."""
+    try:
+        x = float(x)
+    except (TypeError, ValueError):
+        return "n/a"
+    return f"{x:,.6g}" if math.isfinite(x) else "n/a"
 
 
 class MeanReversion(Strategy):
@@ -79,6 +91,101 @@ class MeanReversion(Strategy):
         long_mask = self._fresh(long_raw) & regime_ok & long_not_knife & trend_l
         short_mask = self._fresh(short_raw) & regime_ok & short_not_knife & trend_s
         return long_mask, short_mask, fdf
+
+    def explain(self, fdf: pd.DataFrame, i: int, direction: str) -> list:
+        """Scalar re-evaluation of every compute() gate at bar *i* for the
+        narration layer; ``all(c.passed) == mask.iloc[i]`` (NaN-comparison
+        semantics match the vectorized masks) — covered by tests."""
+        p = self.p
+        row = fdf.iloc[i]
+        s = 1 if direction == "long" else -1
+        c = float(row["close"])
+        band = float(row["mr_lower"]) if s == 1 else float(row["mr_upper"])
+        band_name = "lower band" if s == 1 else "upper band"
+        rsi = float(row["rsi"])
+        rsi_lim = float(p["rsi_oversold"]) if s == 1 else float(p["rsi_overbought"])
+        checks: list[GateCheck] = []
+
+        # (1) dislocation: the close must pierce beyond the Bollinger band.
+        pierced = (c < band) if s == 1 else (c > band)
+        checks.append(GateCheck(
+            "band_pierce", f"Bollinger {band_name} pierce", bool(pierced),
+            (f"close {_fx(c)} pierced the {band_name} {_fx(band)}: a stretched "
+             "dislocation from value" if pierced else
+             f"close {_fx(c)} is inside the {band_name} {_fx(band)}: no "
+             "dislocation to revert"),
+            value=c, threshold=band if math.isfinite(band) else None))
+
+        # (2) momentum exhaustion: RSI must confirm the stretch.
+        exhausted = (rsi <= rsi_lim) if s == 1 else (rsi >= rsi_lim)
+        rel = "≤" if s == 1 else "≥"
+        state = "oversold" if s == 1 else "overbought"
+        checks.append(GateCheck(
+            "rsi", "RSI exhaustion", bool(exhausted),
+            (f"RSI {_fx(rsi)} {rel} {_fx(rsi_lim)}: momentum {state} — the move "
+             "is exhausted" if exhausted else
+             f"RSI {_fx(rsi)} is not {state} (needs {rel} {_fx(rsi_lim)}): the "
+             "move still has momentum behind it"),
+            value=rsi, threshold=rsi_lim))
+
+        # (3) freshness on the COMBINED raw condition (pierce AND rsi).
+        if i > 0:
+            prev = fdf.iloc[i - 1]
+            c_p = float(prev["close"])
+            band_p = (float(prev["mr_lower"]) if s == 1
+                      else float(prev["mr_upper"]))
+            rsi_p = float(prev["rsi"])
+            already = (((c_p < band_p) and (rsi_p <= rsi_lim)) if s == 1
+                       else ((c_p > band_p) and (rsi_p >= rsi_lim)))
+        else:
+            already = False
+        checks.append(GateCheck(
+            "fresh", "fresh trigger", not already,
+            ("first bar of this dislocation — the trigger bar" if not already
+             else "the same dislocation already fired on the prior bar; one "
+                  "stretch, one trade")))
+
+        # (4) regime: mean reversion only in a NON-trending tape.
+        adx = float(row["adx"])
+        adx_max = float(p["adx_max"])
+        calm = adx <= adx_max
+        checks.append(GateCheck(
+            "regime", "non-trending regime (ADX)", bool(calm),
+            (f"ADX {_fx(adx)} ≤ {_fx(adx_max)}: no strong trend in control — "
+             "price is free to oscillate back to value" if calm else
+             f"ADX {_fx(adx)} > {_fx(adx_max)}: a strong trend is in control — "
+             "reverting into it is catching a falling knife"),
+            value=adx, threshold=adx_max))
+
+        # (5) knife-catch guard: the stretch beyond the band, in ATRs.
+        stretch = (float(row["mr_long_stretch"]) if s == 1
+                   else float(row["mr_short_stretch"]))
+        max_st = float(p["max_stretch_atr"])
+        checks.append(GateCheck(
+            "stretch", "knife-catch guard", bool(stretch <= max_st),
+            (f"stretch beyond the band {_fx(stretch)} ATR ≤ {_fx(max_st)}: a "
+             "tradable dislocation, not a regime break" if stretch <= max_st
+             else f"stretch {_fx(stretch)} ATR > {_fx(max_st)}: too far beyond "
+                  "the band — this looks like a regime break, not noise"
+             if math.isfinite(stretch) else
+             "stretch unavailable (ATR or band not defined at this bar)"),
+            value=stretch if math.isfinite(stretch) else None,
+            threshold=max_st))
+
+        # (6) trend alignment (only when the EMA-200 filter is on).
+        if p["use_trend_filter"]:
+            ema = float(row["ema_trend"])
+            aligned = (c > ema) if s == 1 else (c < ema)
+            side = ("buying a dip within an uptrend" if s == 1
+                    else "selling a rip within a downtrend")
+            checks.append(GateCheck(
+                "trend", "EMA-200 alignment", bool(aligned),
+                (f"close {_fx(c)} on the right side of the EMA-200 {_fx(ema)}: "
+                 f"{side}" if aligned else
+                 f"close {_fx(c)} on the wrong side of the EMA-200 {_fx(ema)}: "
+                 "this would fight the structural trend, not trade a dip"),
+                value=c, threshold=ema if math.isfinite(ema) else None))
+        return checks
 
     def components(self, fdf: pd.DataFrame, i: int, direction: str) -> dict:
         row = fdf.iloc[i]

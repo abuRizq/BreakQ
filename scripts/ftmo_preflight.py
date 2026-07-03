@@ -9,7 +9,8 @@ risk on an FTMO account:
   * the MetaTrader5 package is installed and a terminal is reachable & logged in;
   * "Algo Trading" is enabled in the terminal (orders are refused otherwise);
   * the account mode (demo vs real) matches the config's testnet flag;
-  * the account is in NETTING mode (the OMS assumes one position per symbol);
+  * the account margin mode is supported — NETTING or HEDGING (FTMO's default);
+    only EXCHANGE mode is refused;
   * every configured symbol is tradeable, and its profit currency is the account
     currency (else fixed-fractional risk sizing is off by an FX rate) — with its
     contract size, lot step and one risk-sized example order printed for sanity;
@@ -30,8 +31,14 @@ import sys
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from breakq.infrastructure.config_loader import load_config            # noqa: E402
+from breakq.infrastructure.data.base import DataError                  # noqa: E402
+from breakq.infrastructure.data.mt5 import MT5Provider                 # noqa: E402
 from breakq.domain.execution.orders import BrokerError                 # noqa: E402
 from breakq.domain.risk.sizing import position_size                    # noqa: E402
+
+# The signal warm-up floor: the EMA-200 trend filter needs 210 bars before any
+# trend-filtered setup can fire (mirrors application.scanning.scanner).
+TREND_FILTER_BARS = 210
 
 
 def _h(title: str) -> None:
@@ -82,6 +89,37 @@ def main() -> int:
             failures.append(f"symbol {sym}: {exc}")
             print(f"[FAIL] {sym}: {exc}")
 
+    # ── market-data history warm-up (fire-from-first-candle readiness) ──────────
+    _h("2b. Market-data history warm-up (ready to fire from the first candle?)")
+    want = cfg.scan.lookback_bars
+    print(f"  target window: {want} bars on {cfg.scan.timeframe} "
+          f"(need >= {TREND_FILTER_BARS} for the EMA-200 trend filter)")
+    # Reuse the broker's already-initialised terminal handle so this triggers the
+    # SAME lazy-history back-fill the live scanner relies on (and warms the cache).
+    provider = MT5Provider(
+        mt5=broker._mt5,  # noqa: SLF001 - operator diagnostic; share the terminal
+        sync_attempts=cfg.scan.history_sync_attempts,
+        sync_backoff_s=cfg.scan.history_sync_backoff_s,
+    )
+    for sym in cfg.scan.symbols:
+        try:
+            df = provider.fetch_ohlcv(sym, cfg.scan.timeframe, limit=want)
+        except DataError as exc:
+            failures.append(f"{sym}: no history ({exc})")
+            print(f"[FAIL] {sym}: no history — {exc}")
+            continue
+        n = len(df)
+        span = f"{df.index[0].date()} -> {df.index[-1].date()}" if n else "—"
+        if n >= TREND_FILTER_BARS:
+            print(f"[ok] {sym}: {n}/{want} bars ({span}) — warm, ready to fire")
+        else:
+            warnings.append(
+                f"{sym}: only {n} bars (< {TREND_FILTER_BARS}); the trend filter "
+                "cannot fire until the terminal syncs more history")
+            print(f"[warn] {sym}: only {n}/{want} bars ({span}) — COLD, below the "
+                  f"{TREND_FILTER_BARS}-bar trend-filter floor; open its "
+                  f"{cfg.scan.timeframe} chart in MT5 and scroll back to force a sync")
+
     # ── the hard preflight gate (algo trading / account mode / netting) ─────────
     _h("3. Account safety gate")
     try:
@@ -98,6 +136,13 @@ def main() -> int:
         if status != "ok":
             warnings.append(f"{sym}: {status}")
             print(f"[warn] {sym}: {status}")
+
+    # margin mode: netting vs hedging (FTMO's default)
+    if diag.get("hedging"):
+        print("[note] RETAIL_HEDGING account (FTMO default): supported — the engine "
+              "presents one net position per symbol and closes by ticket. The "
+              "partial TP1 scale-out is DISABLED on hedging accounts (SL + trail + "
+              "final TP manage the position).")
 
     # demo/real vs config intent
     venue = diag.get("venue", "")

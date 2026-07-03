@@ -34,6 +34,7 @@ import json
 import logging
 import os
 import time
+from collections.abc import Callable
 from datetime import datetime, timezone
 
 from rich.console import Console
@@ -45,6 +46,7 @@ from breakq.domain.execution import OrderPlanner, Reconciler, client_order_id
 from breakq.domain.execution.orders import (
     BrokerError, OrderRejected, OrderRole, OrderSide, OrderStatus,
 )
+from breakq.domain.narration import MarketAnalyst
 from breakq.domain.risk import LossGuard
 from breakq.domain.telemetry import NullLedgerWriter
 
@@ -56,6 +58,7 @@ _EPS = 1e-9
 class LiveTrader:
     def __init__(self, scanner, broker, cfg: EngineConfig, *, store=None,
                  console: Console | None = None, ledger=None,
+                 events: Callable[[str], None] | None = None,
                  dry_run: bool = True):
         self.scanner = scanner
         self.broker = broker
@@ -63,11 +66,21 @@ class LiveTrader:
         self.store = store
         self.console = console or Console()
         self.ledger = ledger or NullLedgerWriter()
+        # Console-free lifecycle sink (injected by the composition root): the CLI
+        # binds it to the persistent session log so every entry/exit/guard action
+        # is a greppable audit trail, while the rich console renders its own live
+        # version (no double-printing).  Defaults to a no-op when not wired.
+        self._events_sink = events
         self.dry_run = dry_run
         self.planner = OrderPlanner(cfg.risk, cfg.execution,
                                     leverage=cfg.live.leverage, id_prefix="bq")
         self.reconciler = Reconciler()
+        # The analyst journal: composes the desk's written reasoning for the
+        # session log (why signals were rejected, the score/sizing/loss-line
+        # arithmetic).  Pure observability — never touches a trading decision.
+        self.analyst = MarketAnalyst() if cfg.live.narration else None
         self._consec_errors = 0
+        self._cycle = 0
         self.halted = False
 
         snap = broker.account_snapshot()
@@ -111,16 +124,49 @@ class LiveTrader:
         except Exception:  # noqa: BLE001
             log.exception("ledger write failed")
 
+    def _say(self, line: str) -> None:
+        """Emit one human-readable lifecycle line to the injected events sink
+        (console-free; the rich console renders its own version).  No-op when no
+        sink is wired (e.g. tests / dry-run without a session log)."""
+        if self._events_sink is not None:
+            self._events_sink(line)
+
     # ── preflight ─────────────────────────────────────────────────────────────
     def preflight(self) -> None:
         """Set leverage per symbol and run the broker's connectivity/safety
         checks (real venue only).  Raises on a hard failure so we never start
         trading a misconfigured account."""
         preflight = getattr(self.broker, "preflight", None)
+        diag: dict = {}
         if callable(preflight):
-            diag = preflight()
+            diag = preflight() or {}
             self.console.print(f"[bold green]preflight OK[/bold green] {diag}")
             log.info("preflight: %s", diag)
+
+        # Warm the market-data history so the FIRST scan already has a full
+        # indicator window (EMA-200 / trend filter) — the bot fires from its first
+        # candle instead of waiting ~35 days (on 4h) for bars to accumulate live.
+        self._warmup_history()
+
+        # Leverage transparency: the account dial is the firm's (MT5 exposes no API
+        # to change it); the engine enforces the effective ceiling instead.
+        acct_lev = diag.get("leverage")
+        cap = self.cfg.live.max_gross_exposure
+        lev_msg = (
+            "leverage policy | account={acct} (firm-set, not changeable via API) | "
+            "engine margin-cap={eng}x | book effective-leverage ceiling={cap}"
+        ).format(
+            acct=f"1:{acct_lev}" if acct_lev else "n/a",
+            eng=self.cfg.live.leverage,
+            cap=f"{cap:.2f}x" if cap and cap > 0 else "off",
+        )
+        self.console.print(f"[cyan]{lev_msg}[/cyan]")
+        log.info(lev_msg)
+        if acct_lev and cap and cap > 0 and float(acct_lev) > cap:
+            self.console.print(
+                f"[dim]note: account offers up to 1:{acct_lev} headroom, but the "
+                f"book is capped at {cap:.2f}x by max_gross_exposure.[/dim]")
+
         for sym in self.cfg.scan.symbols:
             try:
                 self.broker.set_leverage(sym, self.cfg.live.leverage)
@@ -130,13 +176,46 @@ class LiveTrader:
             snap = self.broker.account_snapshot()
             self._reconcile(snap, frames={})
 
+    def _warmup_history(self) -> None:
+        """Pre-load each symbol's bar history so the first scan has a complete
+        indicator warm-up window (see ``MT5Provider.warmup``).  Best-effort: a
+        provider without ``warmup`` (or a warmup failure) never blocks startup, but
+        cold symbols — those still short of the trend-filter floor — are surfaced so
+        the operator knows the bot cannot fire on them yet."""
+        provider = getattr(self.scanner, "provider", None)
+        warmup = getattr(provider, "warmup", None)
+        if not callable(warmup):
+            return
+        from breakq.application.scanning.scanner import TREND_FILTER_BARS
+        want = self.cfg.scan.lookback_bars
+        try:
+            counts = warmup(self.cfg.scan.symbols, self.cfg.scan.timeframe, want)
+        except Exception:  # noqa: BLE001 - warmup must never block going live
+            log.exception("history warmup failed; the first cycles may be cold")
+            return
+        ready = sum(1 for n in counts.values() if n >= TREND_FILTER_BARS)
+        cold = {s: n for s, n in counts.items() if n < TREND_FILTER_BARS}
+        self.console.print(
+            f"[bold green]history warm[/bold green] {ready}/{len(counts)} symbols "
+            f"have >= {TREND_FILTER_BARS} bars (target {want}) — ready to fire from "
+            "the first candle")
+        self._say(f"history warmup: {ready}/{len(counts)} symbols ready "
+                  f"(>= {TREND_FILTER_BARS} bars, target {want}); counts={counts}")
+        if cold:
+            self.console.print(
+                f"[yellow]cold symbols[/yellow] (< {TREND_FILTER_BARS} bars; the "
+                f"trend filter stays inactive until they fill): {cold}")
+            log.warning("cold symbols after warmup: %s", cold)
+
     # ── one cycle ─────────────────────────────────────────────────────────────
     def step(self) -> None:
         cfg = self.cfg
+        self._cycle += 1
         # 1) kill switch (always first)
         if self._kill_switch_tripped():
             self.console.print("[bold red]KILL SWITCH[/bold red] file present: "
                                "flattening and halting")
+            self._say(f"cycle {self._cycle}: KILL SWITCH tripped -> flatten + halt")
             snap = self.broker.account_snapshot()
             self._flatten_all(snap, reason="kill_switch")
             self.halted = True
@@ -147,6 +226,22 @@ class LiveTrader:
         signals = self.scanner.scan_once()
         frames = self.scanner.last_frames
         last_price = {s: float(f["close"].iloc[-1]) for s, f in frames.items()}
+        diagnostics = getattr(self.scanner, "last_diagnostics", None)
+        if self.analyst is not None and diagnostics is not None:
+            # The analyst journal: the cycle's full written assessment — market
+            # posture, per-symbol gate-by-gate reasoning, and (for fired
+            # signals) the score arithmetic and level construction.
+            self._say(self.analyst.scan_brief(
+                self._cycle, diagnostics, signals,
+                weights=cfg.score_weights, risk_cfg=cfg.risk))
+        elif signals:
+            self._say("cycle {n}: scan -> {k} setup(s): {lst}".format(
+                n=self._cycle, k=len(signals),
+                lst=", ".join(f"{s.symbol} {s.direction} score={s.score:.0f}"
+                              for s in sorted(signals, key=lambda x: -x.score))))
+        else:
+            self._say(f"cycle {self._cycle}: scan -> no qualifying setups "
+                      f"across {len(frames)} symbol(s)")
 
         # 3) settle fills: advance the in-memory exchange with the new marks so
         #    resting brackets fire (a real venue already did this — no-op).
@@ -165,6 +260,13 @@ class LiveTrader:
             datetime.now(timezone.utc)
         decision = self.guard.evaluate(now_ts, snap.equity)
         if decision.flatten:
+            if self.analyst is not None:
+                self._say(self.analyst.guard_trip(self.guard, snap.equity,
+                                                  decision.reason))
+            else:
+                self._say(f"cycle {self._cycle}: LOSS GUARD {decision.reason} "
+                          f"at equity {snap.equity:,.2f} -> flatten + halt new "
+                          "entries")
             self._flatten_all(snap, reason=decision.reason)
             snap = self.broker.account_snapshot()
             self.guard.settle(snap.equity)
@@ -177,10 +279,34 @@ class LiveTrader:
 
         # 7) open new positions
         self._enter(signals, snap, last_price)
+        if signals:
+            # Re-snapshot so the status table and the cycle wrap report the
+            # book as it stands AFTER this cycle's entries, not before them.
+            snap = self.broker.account_snapshot()
 
         self.ledger.flush()
         self._persist()
         self._print_status(snap)
+
+        # per-cycle heartbeat to the persistent log (equity / exposure / guard)
+        max_open = cfg.live.max_open_positions or cfg.risk.max_open_positions
+        live = snap.live_positions()
+        gross = sum(p.notional for p in live.values())
+        if self.analyst is not None:
+            self._say(self.analyst.heartbeat(
+                self._cycle, equity=snap.equity, free=snap.available_balance,
+                n_open=len(live), max_open=max_open, gross=gross,
+                guard=self.guard, entries_halted=self.guard.entries_blocked,
+                gross_cap=cfg.live.max_gross_exposure))
+        else:
+            self._say(
+                "cycle {n} done | equity {eq:,.2f} | free {fr:,.2f} | open {no}/{mx} "
+                "| gross {gr:,.0f} ({lev:.2f}x) | throttle {th:.2f}{halt}".format(
+                    n=self._cycle, eq=snap.equity, fr=snap.available_balance,
+                    no=len(live), mx=max_open, gr=gross,
+                    lev=(gross / snap.equity if snap.equity > 0 else 0.0),
+                    th=self.guard.throttle_scale(snap.equity),
+                    halt=" | ENTRIES HALTED" if self.guard.entries_blocked else ""))
 
     # ── reconciliation actions ────────────────────────────────────────────────
     def _reconcile(self, snap, frames) -> None:
@@ -198,6 +324,8 @@ class LiveTrader:
                 log.warning("cancel_all on closed %s failed: %s", sym, exc)
             self.console.print(f"[bold]CLOSED[/bold] {sym} "
                                f"({meta.get('direction', '?')}) — finalized + cleaned")
+            self._say(f"CLOSED {sym} ({meta.get('direction', '?')}) — exit filled on "
+                      f"the venue; finalized + OCO siblings cancelled")
             self._event("POSITION_CLOSED", symbol=sym,
                         signal_id=meta.get("signal_id", ""))
 
@@ -255,6 +383,7 @@ class LiveTrader:
             rep = self.broker.place_order(req)
             self._record(rep, signal_id=signal_id)
             self.console.print(f"[bold green]RE-ARMED STOP[/bold green] {sym} @ {stop_px}")
+            self._say(f"RE-ARMED naked-position stop {sym} @ {stop_px:,.6g}")
             self._event("REARM_STOP", symbol=sym, stop=stop_px)
         except OrderRejected as exc:
             log.error("could not re-arm stop on %s: %s", sym, exc)
@@ -262,6 +391,11 @@ class LiveTrader:
 
     # ── trailing ──────────────────────────────────────────────────────────────
     def _trail(self, snap, frames) -> None:
+        # On a HEDGING venue the partial TP1 is skipped (no qty reduction), so the
+        # trail activates by price instead; a NETTING venue's real TP1 fill reduces
+        # qty, so the qty-based test below is authoritative there (and matches the
+        # backtest simulator — the price path could otherwise trip it early).
+        hedging = getattr(self.broker, "hedging", False)
         for sym, meta in list(self.managed.items()):
             pos = snap.position(sym)
             if pos is None or pos.is_flat:
@@ -278,6 +412,10 @@ class LiveTrader:
                                   min(meta.get("high_water", pos.entry_price), close))
             # Match the simulator: trail only after TP1 (unless trail_from_entry).
             tp1_done = abs(pos.qty) < meta.get("init_qty", abs(pos.qty)) - _EPS
+            tp1_price = meta.get("tp1_price")
+            if hedging and not tp1_done and tp1_price:
+                hw = meta["high_water"]
+                tp1_done = (hw >= tp1_price) if s == 1 else (hw <= tp1_price)
             meta["tp1_done"] = meta.get("tp1_done", False) or tp1_done
             if not (meta["tp1_done"] or self.cfg.execution.trail_from_entry):
                 continue
@@ -320,10 +458,13 @@ class LiveTrader:
             if self.guard.entries_blocked:
                 self._event("BLOCKED", symbol=sig.symbol,
                             reason=self.guard.block_reason)
+                self._say(f"BLOCKED {sig.symbol}: entries halted "
+                          f"({self.guard.block_reason})")
                 continue
             if sig.symbol in live or sig.symbol in self.managed:
                 continue
             if len(live) >= max_open:
+                self._say(f"BLOCKED {sig.symbol}: at max_open_positions ({max_open})")
                 break
             filters = self.broker.exchange_filters(sig.symbol)
             plan = self.planner.plan_entry(
@@ -331,41 +472,65 @@ class LiveTrader:
                 available_margin=snap.available_balance, scale=scale)
             if plan is None:
                 self._event("BLOCKED", symbol=sig.symbol, reason="unsizeable")
+                self._say(f"BLOCKED {sig.symbol}: unsizeable (below min lot / no margin)")
                 continue
-            ok, reason = self._risk_gate(plan, snap)
+            if self.analyst is not None:
+                # The sizing arithmetic, step by step, before the ticket goes out.
+                self._say(self.analyst.sizing_walkthrough(
+                    sig, equity=snap.equity, risk_cfg=self.cfg.risk, scale=scale,
+                    plan_qty=plan.qty, notional=plan.notional,
+                    leverage=self.planner.leverage,
+                    available_margin=snap.available_balance))
+            ok, reason, detail = self._risk_gate(plan, snap)
             if not ok:
                 self.console.print(f"[yellow]RISK GATE[/yellow] {sig.symbol} blocked: {reason}")
                 self._event("BLOCKED", symbol=sig.symbol, reason=reason)
+                if self.analyst is not None:
+                    self._say(self.analyst.gate_block(sig.symbol, reason, detail))
+                else:
+                    self._say(f"BLOCKED {sig.symbol}: risk gate ({reason})")
                 continue
-            self._open(plan, sig, filters)
+            self._open(plan, sig, filters, snap.equity)
 
-    def _risk_gate(self, plan, snap) -> tuple[bool, str]:
+    def _risk_gate(self, plan, snap) -> tuple[bool, str, str]:
         """Pre-trade operational risk checks (in addition to strategy sizing).
-        Returns (allowed, reason)."""
+        Returns (allowed, reason, detail) — *detail* carries the arithmetic
+        behind the verdict for the analyst journal."""
         cfg = self.cfg
         equity = snap.equity
         if equity <= 0:
-            return False, "non_positive_equity"
+            return False, "non_positive_equity", f"account equity is {equity:,.2f}"
         # free-margin floor
-        if snap.available_balance < cfg.live.min_free_margin_frac * equity:
-            return False, "insufficient_free_margin"
+        floor = cfg.live.min_free_margin_frac * equity
+        if snap.available_balance < floor:
+            return False, "insufficient_free_margin", (
+                f"free margin {snap.available_balance:,.2f} is below the floor "
+                f"{cfg.live.min_free_margin_frac:.0%} × equity {equity:,.2f} "
+                f"= {floor:,.2f}")
         # per-position notional cap
         cap = cfg.live.max_position_notional or (cfg.risk.max_position_pct * equity)
         if cap > 0 and plan.notional > cap * 1.0001:
-            return False, f"notional>{cap:.0f}"
+            return False, f"notional>{cap:.0f}", (
+                f"order notional {plan.notional:,.2f} exceeds the per-position "
+                f"cap {cap:,.2f}")
         # gross exposure cap
         if cfg.live.max_gross_exposure > 0:
             gross = sum(p.notional for p in snap.live_positions().values())
             if (gross + plan.notional) / equity > cfg.live.max_gross_exposure:
-                return False, "gross_exposure_cap"
-        return True, ""
+                return False, "gross_exposure_cap", (
+                    f"gross exposure would rise to (open {gross:,.2f} + new "
+                    f"{plan.notional:,.2f}) / equity {equity:,.2f} = "
+                    f"{(gross + plan.notional) / equity:.2f}x against a "
+                    f"{cfg.live.max_gross_exposure:.2f}x ceiling")
+        return True, "", ""
 
-    def _open(self, plan, sig, filters) -> None:
+    def _open(self, plan, sig, filters, equity: float = 0.0) -> None:
         """Place the entry, then (on fill) arm the protective bracket."""
         try:
             entry = self.broker.place_order(plan.entry)
         except OrderRejected as exc:
             self.console.print(f"[red]ENTRY REJECTED[/red] {sig.symbol}: {exc}")
+            self._say(f"ENTRY REJECTED {sig.symbol}: {exc}")
             self._event("ENTRY_REJECTED", symbol=sig.symbol, reason=str(exc))
             return
         self._record(entry, signal_id=sig.signal_id)
@@ -396,19 +561,30 @@ class LiveTrader:
             return
 
         avg = entry.avg_price or sig.entry
+        stop_px = filters.round_stop_price(plan.stop_price, OrderSide.for_exit(sig.direction))
         self.managed[sig.symbol] = {
             "signal_id": sig.signal_id, "direction": sig.direction,
             "init_qty": filled, "entry_price": avg, "atr": float(sig.atr),
-            "stop": filters.round_stop_price(
-                plan.stop_price, OrderSide.for_exit(sig.direction)),
+            "stop": stop_px,
+            # TP1 price is kept so the trail can activate by price on venues where
+            # the partial TP1 does not reduce qty (hedging MT5 accounts).
+            "tp1_price": float(plan.targets[0]) if plan.targets else None,
             "high_water": avg, "trail_seq": 0, "tp1_done": False,
         }
+        notional = abs(filled) * float(avg)
+        eff_lev = (notional / equity) if equity > 0 else 0.0
         self.console.print(
             f"[bold green]OPEN[/bold green] {sig.direction} {sig.symbol} "
-            f"qty {filled:,.6g} @ {avg:,.6g} stop {self.managed[sig.symbol]['stop']:,.6g} "
+            f"qty {filled:,.6g} @ {avg:,.6g} stop {stop_px:,.6g} "
+            f"notional ${notional:,.0f} ({eff_lev:.2f}x) "
             f"({sig.strategy}, score {sig.score:.0f}) +{armed} protective orders")
+        self._say(
+            f"OPEN {sig.direction} {sig.symbol} qty={filled:,.6g} @ {avg:,.6g} "
+            f"stop={stop_px:,.6g} notional=${notional:,.0f} eff_lev={eff_lev:.2f}x "
+            f"risk={self.cfg.risk.risk_per_trade*100:.2f}% score={sig.score:.0f} "
+            f"[{sig.strategy}] +{armed} protective order(s)")
         self._event("OPEN", symbol=sig.symbol, direction=sig.direction, qty=filled,
-                    entry=avg, stop=self.managed[sig.symbol]["stop"],
+                    entry=avg, stop=stop_px, notional=notional, eff_leverage=eff_lev,
                     signal_id=sig.signal_id)
 
     # ── flatten ───────────────────────────────────────────────────────────────
@@ -423,6 +599,8 @@ class LiveTrader:
         try:
             rep = self.broker.place_order(req)
             self._record(rep)
+            self._say(f"FLATTEN {pos.symbol} ({pos.direction}) qty={abs(pos.qty):,.6g} "
+                      f"reason={reason}")
             self._event("FLATTEN", symbol=pos.symbol, reason=reason, qty=abs(pos.qty))
         except OrderRejected as exc:
             log.error("flatten %s failed: %s", pos.symbol, exc)

@@ -5,7 +5,7 @@ the *same* feed the orders execute against (FTMO's prices), instead of a crypto
 exchange.  Implements the ``DataProvider`` contract used by the scanner and the
 cache wrapper.
 
-Two MT5-specific caveats are handled here:
+Three MT5-specific caveats are handled here:
 
   * **Closed bars only.**  ``copy_rates_from_pos(sym, tf, 0, n)`` includes the
     still-forming current bar at the end; we drop it (the no-lookahead invariant
@@ -15,15 +15,28 @@ Two MT5-specific caveats are handled here:
     constant shift, so it does not affect the (relative) signal logic, but it is
     why this feed is for *live scanning*, not for splicing against UTC-stamped
     backtest caches.
+  * **Lazy history sync => the "fire from the first candle" fix.**  A terminal
+    back-fills a symbol's bars *on demand*: the FIRST ``copy_rates_from_pos`` on a
+    fresh terminal (or a symbol just added to Market Watch) often returns a short
+    window while the download is still in flight.  A short window starves the
+    indicator warm-up (EMA-200 needs 200 bars; the trend filter needs 210 => ~35
+    days on 4h), so a naive one-shot fetch would leave the bot **cold for ~35 days**
+    while enough bars accumulate live.  ``fetch_ohlcv`` therefore re-polls (nudging
+    the terminal to reach deeper) until the full requested window is synced, and
+    ``warmup`` pre-loads every symbol at startup — so the very first scan already
+    has a complete indicator window and can act on a breakout immediately.
 
 ``MetaTrader5`` is an optional, Windows-only dependency, imported lazily.
 """
 from __future__ import annotations
 
 import logging
+import time
 from typing import Optional
 
 import pandas as pd
+
+from breakq.shared.timeframes import tf_seconds
 
 from .base import DataError, DataProvider
 
@@ -54,10 +67,18 @@ class MT5Provider(DataProvider):
         "12h": "TIMEFRAME_H12", "1d": "TIMEFRAME_D1", "1w": "TIMEFRAME_W1",
     }
 
-    def __init__(self, mt5=None, *, initialize: bool = True):
+    def __init__(self, mt5=None, *, initialize: bool = True,
+                 sync_attempts: int = 8, sync_backoff_s: float = 0.75):
         self.calendar = "24/5"   # FX/CFD week (closed weekends) — informational
         self._mt5 = mt5
         self._initialized = False
+        # History-sync retry budget (see the module docstring): the terminal
+        # back-fills bars lazily, so a single request can return a short window.
+        # We re-poll up to *sync_attempts* times, pausing *sync_backoff_s* between
+        # attempts to let the async download progress, so the full warm-up window
+        # is present on the FIRST scan instead of accumulating over ~35 days live.
+        self._sync_attempts = max(1, int(sync_attempts))
+        self._sync_backoff_s = max(0.0, float(sync_backoff_s))
         # Defer the (optional) import + initialize until first fetch when no mt5
         # handle is injected, so the provider can be constructed on any platform.
         if not (initialize and mt5 is None):
@@ -98,7 +119,9 @@ class MT5Provider(DataProvider):
             rates = mt5.copy_rates_range(symbol, tf, lo, hi)
         else:
             # +1 so we can safely drop the forming bar and still return *limit*.
-            rates = mt5.copy_rates_from_pos(symbol, tf, 0, int(limit) + 1)
+            # Retry so the terminal's lazily-synced history is fully back-filled
+            # before we return (the fire-from-first-candle warm-up guarantee).
+            rates = self._history(symbol, timeframe, tf, int(limit) + 1)
 
         if rates is None or len(rates) == 0:
             raise DataError(f"no MT5 rates for {symbol} ({mt5.last_error()})")
@@ -118,6 +141,74 @@ class MT5Provider(DataProvider):
         if start is None and end is None and len(df) > 1:
             df = df.iloc[:-1]
         return df.tail(limit) if (start is None and end is None) else df
+
+    def _history(self, symbol: str, timeframe: str, tf, count: int):
+        """Fetch up to *count* raw MT5 rate rows for the latest window, re-polling
+        until the terminal has back-filled its lazily-synced history.
+
+        MT5 downloads a symbol's bars on demand; the first request on a fresh
+        terminal frequently returns a short window while the download is still in
+        flight.  We re-poll (nudging the terminal to reach deeper each time) up to
+        ``sync_attempts`` times, keeping the deepest window seen, so the caller
+        gets the full requested depth on the FIRST scan rather than waiting for
+        bars to trickle in over ~35 days of live 4h candles.  Returns the deepest
+        rate array obtained (never fewer bars than a single call)."""
+        mt5 = self._mt5
+        best = None
+        best_n = 0
+        for attempt in range(self._sync_attempts):
+            rates = mt5.copy_rates_from_pos(symbol, tf, 0, int(count))
+            n = 0 if rates is None else len(rates)
+            if n > best_n:
+                best, best_n = rates, n
+            if best_n >= count:
+                return best
+            if attempt < self._sync_attempts - 1:
+                # Nudge the terminal to download deeper history, then wait for the
+                # async fetch before re-polling.
+                self._request_backfill(symbol, timeframe, tf, int(count))
+                if self._sync_backoff_s:
+                    time.sleep(self._sync_backoff_s)
+        if 0 < best_n < count:
+            log.warning(
+                "MT5 history for %s %s stalled at %d/%d bars after %d attempt(s) — "
+                "the terminal may still be downloading history (open the symbol's "
+                "%s chart and scroll back to force a deeper sync)",
+                symbol, timeframe, best_n, count, self._sync_attempts, timeframe)
+        return best
+
+    def _request_backfill(self, symbol: str, timeframe: str, tf, count: int) -> None:
+        """Best-effort nudge that asks the terminal to download deeper history for
+        *symbol*.  Requesting a dated range that reaches further back than the
+        cache triggers MT5's on-demand sync; any failure is ignored (we simply
+        re-poll ``copy_rates_from_pos``, which itself keeps the download going)."""
+        cr_from = getattr(self._mt5, "copy_rates_from", None)
+        if not callable(cr_from):
+            return
+        try:
+            span = pd.Timedelta(seconds=tf_seconds(timeframe) * (count + 5))
+            date_from = (pd.Timestamp.utcnow() - span).to_pydatetime()
+            cr_from(symbol, tf, date_from, int(count))
+        except Exception:  # noqa: BLE001 - a sync nudge only; the retry loop covers it
+            pass
+
+    def warmup(self, symbols, timeframe: str, bars: int) -> dict[str, int]:
+        """Proactively pre-load each symbol's history so the first live scan already
+        has a full indicator warm-up window (EMA-200 etc.).  This is the
+        operator-visible "ready from the first candle" guarantee — it forces the
+        terminal to sync history at startup instead of the bot warming up over ~35
+        days of live 4h bars.  Returns ``{symbol: bars_available}``; best-effort (a
+        symbol that errors is logged and reported as 0)."""
+        self._ensure()
+        out: dict[str, int] = {}
+        for sym in symbols:
+            try:
+                df = self.fetch_ohlcv(sym, timeframe, limit=int(bars))
+                out[sym] = len(df)
+            except DataError as exc:
+                log.warning("warmup: could not preload %s: %s", sym, exc)
+                out[sym] = 0
+        return out
 
 
 __all__ = ["MT5Provider"]

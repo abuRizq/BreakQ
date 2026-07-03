@@ -43,6 +43,9 @@ class Strategy(ABC):
     components() is evaluated lazily at fired bars and returns normalized
     [0, 1] quality components keyed by the shared scoring vocabulary:
     trend / velocity / volume / quality / structure.
+    explain() (optional) re-evaluates the same entry gates as scalars at one
+    bar and returns GateChecks for the narration layer; implementations must
+    keep it consistent with compute(): all checks pass <=> the mask is True.
     """
 
     name: str = "base"
@@ -63,6 +66,14 @@ class Strategy(ABC):
     @abstractmethod
     def components(self, fdf: pd.DataFrame, i: int, direction: str) -> dict:
         ...
+
+    def explain(self, fdf: pd.DataFrame, i: int, direction: str) -> list:
+        """Gate-by-gate scalar diagnosis of bar *i* for the narration layer
+        (list of ``narration.GateCheck``).  The conjunction of the returned
+        checks' ``passed`` flags must equal the compute() mask at *i*.  The
+        frame must already carry the strategy's compute() columns.  Default:
+        no diagnostics (the narrator falls back to a generic message)."""
+        return []
 
     @staticmethod
     def _fresh(mask: pd.Series) -> pd.Series:

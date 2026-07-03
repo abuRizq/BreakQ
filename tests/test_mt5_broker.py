@@ -25,8 +25,10 @@ from breakq.domain.execution.orders import (
     OrderType, TransientBrokerError,
 )
 from breakq.infrastructure.broker.mt5 import (
-    MARGIN_MODE_RETAIL_NETTING, MT5Broker, TRADE_MODE_DEMO, TRADE_MODE_REAL,
+    MARGIN_MODE_EXCHANGE, MARGIN_MODE_RETAIL_HEDGING, MARGIN_MODE_RETAIL_NETTING,
+    MT5Broker, TRADE_MODE_DEMO, TRADE_MODE_REAL,
 )
+from breakq.infrastructure.data.mt5 import MT5Provider
 
 
 # ── a faithful in-memory fake of the MetaTrader5 module ─────────────────────────
@@ -150,6 +152,27 @@ class FakeMT5:
     def _deal(self, req):
         sym, vol, price = req["symbol"], req["volume"], req["price"]
         buy = req["type"] == self.ORDER_TYPE_BUY
+        # A deal bound to a specific position ticket closes/reduces THAT ticket
+        # (how a hedging account is flattened by the adapter).
+        pos_ticket = req.get("position")
+        if pos_ticket:
+            p = next((x for x in self._positions if x.ticket == pos_ticket), None)
+            if p is not None:
+                if vol >= p.volume - 1e-9:
+                    self._positions.remove(p)
+                else:
+                    p.volume -= vol
+            return SimpleNamespace(retcode=10009, order=self._next(), price=price,
+                                   volume=vol, comment=req.get("comment", ""))
+        if self._margin_mode == MARGIN_MODE_RETAIL_HEDGING:
+            # Hedging: every unbound deal OPENS a new position (no netting).
+            self._positions.append(SimpleNamespace(
+                ticket=self._next(), symbol=sym, volume=vol,
+                type=self.POSITION_TYPE_BUY if buy else self.POSITION_TYPE_SELL,
+                price_open=price, price_current=price, sl=0.0, tp=0.0, profit=0.0))
+            return SimpleNamespace(retcode=10009, order=self._next(), price=price,
+                                   volume=vol, comment=req.get("comment", ""))
+        # Netting: an opposite deal nets against the single symbol position.
         signed = vol if buy else -vol
         pos = next((p for p in self._positions if p.symbol == sym), None)
         if pos is None:
@@ -402,12 +425,23 @@ def test_preflight_ok_on_demo_netting():
     b = _broker()
     diag = b.preflight()
     assert diag["venue"] == "mt5_demo" and diag["netting"] is True
+    assert diag["hedging"] is False and b.hedging is False
 
 
-def test_preflight_refuses_hedging():
-    fake = FakeMT5(margin_mode=0)   # RETAIL_HEDGING
+def test_preflight_accepts_hedging_and_flags_it():
+    # FTMO's default is RETAIL_HEDGING; the adapter supports it (one net position
+    # per symbol, close-by-ticket) rather than refusing.
+    fake = FakeMT5(margin_mode=MARGIN_MODE_RETAIL_HEDGING)
     b = _broker(fake)
-    with pytest.raises(BrokerError, match="HEDGING"):
+    diag = b.preflight()
+    assert diag["netting"] is False and diag["hedging"] is True
+    assert b.hedging is True
+
+
+def test_preflight_refuses_exchange_mode():
+    fake = FakeMT5(margin_mode=MARGIN_MODE_EXCHANGE)
+    b = _broker(fake)
+    with pytest.raises(BrokerError, match="EXCHANGE"):
         b.preflight()
 
 
@@ -446,6 +480,55 @@ def test_not_live_until_real_account_confirmed():
     # demo intent => is_live stays False (gates the real-capital confirmation).
     b = _broker()
     assert b.is_live is False
+
+
+# ── hedging accounts (FTMO's default) ─────────────────────────────────────────────
+def test_hedging_snapshot_nets_and_flatten_closes_all_tickets():
+    fake = FakeMT5(contract_size=1.0, margin_mode=MARGIN_MODE_RETAIL_HEDGING)
+    b = _broker(fake)
+    assert b.hedging is True
+    b.place_order(_entry(qty=1.5))                       # long 1.5 (ticket A)
+    # a 0.5 short hedge leg (what a filled reduce-only TP1 would create on a
+    # hedging venue) -> TWO tickets coexist on the symbol
+    fake._positions.append(SimpleNamespace(
+        ticket=fake._next(), symbol="BTCUSD", volume=0.5,
+        type=FakeMT5.POSITION_TYPE_SELL, price_open=28_000.0,
+        price_current=28_000.0, sl=0.0, tp=0.0, profit=0.0))
+    assert len(fake._positions) == 2
+    # the snapshot presents ONE net position (1.5 long - 0.5 short = 1.0 long)
+    pos = b.account_snapshot().position("BTCUSD")
+    assert pos.qty == pytest.approx(1.0) and pos.direction == "long"
+    # a reduce-only MARKET flatten closes EVERY ticket -> truly flat
+    b.place_order(OrderRequest(
+        symbol="BTCUSD", side=OrderSide.SELL, type=OrderType.MARKET,
+        quantity=1.0, reduce_only=True, role=OrderRole.FLATTEN,
+        client_order_id="bq-flat-X", signal_id="flat"))
+    assert fake._positions == []
+    assert b.account_snapshot().position("BTCUSD") is None
+
+
+def test_hedging_skips_resting_reduce_only_tp1():
+    fake = FakeMT5(contract_size=1.0, margin_mode=MARGIN_MODE_RETAIL_HEDGING)
+    b = _broker(fake)
+    b.place_order(_entry(qty=1.5))
+    tp1 = OrderRequest(symbol="BTCUSD", side=OrderSide.SELL,
+                       type=OrderType.TAKE_PROFIT_MARKET, quantity=0.75,
+                       stop_price=28_080.0, reduce_only=True,
+                       role=OrderRole.TAKE_PROFIT, client_order_id="bq-sig1-T1",
+                       signal_id="sig1")
+    rep = b.place_order(tp1)
+    assert rep.status.value == "CANCELED"     # not rested (would be a hedge leg)
+    assert fake._orders == []                  # nothing pending on the venue
+
+
+def test_hedging_reduce_only_with_no_position_rejected():
+    fake = FakeMT5(contract_size=1.0, margin_mode=MARGIN_MODE_RETAIL_HEDGING)
+    b = _broker(fake)
+    with pytest.raises(OrderRejected):
+        b.place_order(OrderRequest(
+            symbol="BTCUSD", side=OrderSide.SELL, type=OrderType.MARKET,
+            quantity=1.0, reduce_only=True, role=OrderRole.FLATTEN,
+            client_order_id="bq-x-X", signal_id="x"))
 
 
 # ── end-to-end through the REAL LiveTrader ────────────────────────────────────────
@@ -499,3 +582,125 @@ def test_live_trader_end_to_end_on_mt5():
     assert "BTCUSD" in trader.managed          # engine is now managing it
     snap = broker.account_snapshot()
     assert snap.position("BTCUSD").qty > 0
+
+
+def test_live_trader_end_to_end_on_hedging_mt5():
+    """Same lifecycle on a RETAIL_HEDGING account (FTMO's default): one net
+    position with a server-side SL, no partial-TP1 hedge leg, and a flatten that
+    closes the ticket."""
+    from breakq.application.live import LiveTrader
+
+    fake = FakeMT5(contract_size=1.0, balance=100_000.0,
+                   margin_mode=MARGIN_MODE_RETAIL_HEDGING)
+    broker = MT5Broker(mt5=fake, demo=True, quote_asset="USD")
+    assert broker.hedging is True
+    cfg = EngineConfig()
+    cfg.live.broker = "mt5"
+    cfg.live.dry_run = False
+    cfg.live.testnet = True
+    cfg.scan.symbols = ["BTCUSD"]
+    cfg.risk.risk_per_trade = 0.01
+    cfg.risk.max_position_pct = 1.0
+    cfg.risk.qty_step = 0.0
+
+    frame = pd.DataFrame({"close": [27_000.0], "atr": [270.0]},
+                         index=pd.DatetimeIndex([pd.Timestamp("2024-01-01", tz="UTC")]))
+    scanner = _StubScanner([([_signal()], {"BTCUSD": frame})])
+    trader = LiveTrader(scanner, broker, cfg, store=None, dry_run=False)
+
+    trader.preflight()
+    trader.step()
+
+    # Exactly ONE hedging position, protected by a server-side SL; no resting TP1
+    # hedge leg was created.
+    assert len(fake._positions) == 1
+    pos = fake._positions[0]
+    assert pos.type == FakeMT5.POSITION_TYPE_BUY and pos.sl > 0
+    assert fake._orders == []
+    assert "BTCUSD" in trader.managed
+
+    # Flatten closes the ticket -> truly flat.
+    trader.flatten_all()
+    assert broker.account_snapshot().position("BTCUSD") is None
+    assert fake._positions == []
+
+
+# ── data provider: history warm-up (fire-from-first-candle guarantee) ────────────
+class _LazySyncMT5(FakeMT5):
+    """Models MT5's lazy history back-fill: ``copy_rates_from_pos`` returns a short
+    window until it has been polled ``ready_after`` times, then the full count —
+    optionally capped at ``cap`` bars forever (a symbol the terminal can never
+    fully sync).  This is the exact condition that would otherwise leave the bot
+    cold for ~35 days waiting for 4h bars to accumulate."""
+
+    def __init__(self, *, ready_after=2, short_n=50, cap=None, **kw):
+        super().__init__(**kw)
+        self._ready_after = ready_after
+        self._short_n = short_n
+        self._cap = cap
+        self.rate_calls = 0
+
+    def copy_rates_from_pos(self, sym, tf, start, count):
+        self.rate_calls += 1
+        avail = count if self.rate_calls > self._ready_after else self._short_n
+        if self._cap is not None:
+            avail = min(avail, self._cap)
+        return super().copy_rates_from_pos(sym, tf, start, avail)
+
+
+def test_mt5_provider_warms_full_window_across_retries():
+    # The terminal only has 50 bars synced for the first two polls, then the full
+    # window — a naive one-shot fetch would return 50 bars (EMA-200 all NaN, no
+    # trend filter, bot cold). The retry loop must re-poll until it is warm.
+    fake = _LazySyncMT5(ready_after=2, short_n=50)
+    p = MT5Provider(mt5=fake, sync_backoff_s=0.0, sync_attempts=8)
+    df = p.fetch_ohlcv("BTCUSD", "4h", limit=420)
+    assert len(df) == 420           # full warm window on the FIRST fetch
+    assert fake.rate_calls >= 3     # it re-polled until the sync completed
+
+
+def test_mt5_provider_returns_deepest_window_when_history_stalls():
+    # A terminal that never syncs past 150 bars: exhaust the budget and return the
+    # deepest window obtained (never crash, never fewer than a single call).
+    fake = _LazySyncMT5(ready_after=0, short_n=150, cap=150)
+    p = MT5Provider(mt5=fake, sync_backoff_s=0.0, sync_attempts=3)
+    df = p.fetch_ohlcv("BTCUSD", "4h", limit=420)
+    assert len(df) == 149           # 150 raw rows minus the dropped forming bar
+    assert fake.rate_calls == 3     # exhausted the retry budget
+
+
+def test_mt5_provider_warmup_reports_bar_counts():
+    fake = _LazySyncMT5(ready_after=0, short_n=421)  # instantly full
+    p = MT5Provider(mt5=fake, sync_backoff_s=0.0)
+    counts = p.warmup(["BTCUSD", "ETHUSD"], "4h", 420)
+    assert counts == {"BTCUSD": 420, "ETHUSD": 420}
+
+
+def test_live_trader_preflight_warms_history():
+    """LiveTrader.preflight() proactively warms the scanner's provider so the first
+    cycle is not cold."""
+    from breakq.application.live import LiveTrader
+
+    warmup_calls: list = []
+
+    class _WarmProvider:
+        def warmup(self, symbols, timeframe, bars):
+            warmup_calls.append((tuple(symbols), timeframe, bars))
+            return {s: bars for s in symbols}
+
+    class _ScannerWithProvider(_StubScanner):
+        def __init__(self, cycles):
+            super().__init__(cycles)
+            self.provider = _WarmProvider()
+
+    fake = FakeMT5(contract_size=1.0)
+    broker = MT5Broker(mt5=fake, demo=True, quote_asset="USD")
+    cfg = EngineConfig()
+    cfg.live.broker = "mt5"
+    cfg.scan.symbols = ["BTCUSD", "ETHUSD"]
+    cfg.scan.lookback_bars = 420
+    scanner = _ScannerWithProvider([])
+    trader = LiveTrader(scanner, broker, cfg, store=None, dry_run=False)
+
+    trader.preflight()
+    assert warmup_calls == [(("BTCUSD", "ETHUSD"), "4h", 420)]
