@@ -110,6 +110,7 @@ class Position:
     liq_price: float = 0.0               # mark-price level that triggers liquidation (0 = none)
     funding_paid: float = 0.0            # cumulative perpetual funding paid (>0) / received (<0)
     last_funding_ts: datetime | None = None  # last bar timestamp funding was settled through
+    last_swap_ts: datetime | None = None     # last bar timestamp CFD swap was settled through
 
     @property
     def sign(self) -> int:
@@ -149,6 +150,7 @@ class Position:
             "liq_price": self.liq_price,
             "funding_paid": self.funding_paid,
             "last_funding_ts": _iso(self.last_funding_ts) if self.last_funding_ts else None,
+            "last_swap_ts": _iso(self.last_swap_ts) if self.last_swap_ts else None,
         }
 
     @classmethod
@@ -179,6 +181,7 @@ class Position:
             liq_price=float(d.get("liq_price", 0.0)),
             funding_paid=float(d.get("funding_paid", 0.0)),
             last_funding_ts=pd.Timestamp(d["last_funding_ts"]) if d.get("last_funding_ts") else None,
+            last_swap_ts=pd.Timestamp(d["last_swap_ts"]) if d.get("last_swap_ts") else None,
         )
 
 

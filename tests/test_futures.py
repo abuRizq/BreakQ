@@ -172,6 +172,65 @@ def test_funding_folds_into_trade_pnl():
     assert pf.equity() == pytest.approx(100_000.0 - 10.0)
 
 
+# ── 3b: CFD overnight swap (symmetric financing, MT5 convention) ─────────────
+
+def test_swap_symmetric_both_sides_pay():
+    """swap_annual_pct=-36 => 0.1% of notional per day, charged to BOTH legs
+    (unlike funding's antisymmetric longs-pay-shorts-receive)."""
+    fut = _fut(swap_annual_pct=-36.0)
+    sim = _sim(fut)
+    t1d = pd.Timestamp("2024-01-02 00:00", tz="UTC")
+
+    pf = Portfolio(100_000.0, tf_seconds=14400, futures=fut)
+    long_pos = pf.open_position(symbol="T", direction="long", qty=10.0, fill_price=100.0,
+                                ts=T0, stop=80.0, targets=[200.0], atr=2.0, strategy="x",
+                                score=70.0, fee=0.0)
+    sim.accrue_swap(pf, long_pos, _bar(t1d, 100.0, 100.0, 100.0, 100.0))
+    assert long_pos.funding_paid == pytest.approx(0.001 * 10 * 100)   # +1, long PAYS
+    assert pf.cash == pytest.approx(100_000.0 - 1.0)
+
+    pf2 = Portfolio(100_000.0, tf_seconds=14400, futures=fut)
+    short_pos = pf2.open_position(symbol="T", direction="short", qty=10.0, fill_price=100.0,
+                                  ts=T0, stop=120.0, targets=[50.0], atr=2.0, strategy="x",
+                                  score=70.0, fee=0.0)
+    sim.accrue_swap(pf2, short_pos, _bar(t1d, 100.0, 100.0, 100.0, 100.0))
+    assert short_pos.funding_paid == pytest.approx(0.001 * 10 * 100)  # +1, short PAYS TOO
+    assert pf2.cash == pytest.approx(100_000.0 - 1.0)
+
+
+def test_swap_whole_days_only_and_folds_into_trade_pnl():
+    fut = _fut(swap_annual_pct=-36.0)
+    sim = _sim(fut)
+    pf = Portfolio(100_000.0, tf_seconds=14400, futures=fut)
+    pos = pf.open_position(symbol="T", direction="long", qty=10.0, fill_price=100.0,
+                           ts=T0, stop=80.0, targets=[300.0], atr=2.0, strategy="x",
+                           score=70.0, fee=0.0)
+    # 8h < one 24h rollover => nothing charged yet
+    assert sim.accrue_swap(pf, pos, _bar(T8, 100, 100, 100, 100)) == pytest.approx(0.0)
+    # 2 whole days later: both days settle at once, and the cost folds into the
+    # closed trade's net PnL exactly like funding
+    t2d = pd.Timestamp("2024-01-03 00:00", tz="UTC")
+    assert sim.accrue_swap(pf, pos, _bar(t2d, 100, 100, 100, 100)) == pytest.approx(2.0)
+    trade = pf.close_partial(pos, pos.qty, 100.0, 0.0, t2d, "manual")
+    assert trade is not None
+    assert trade.funding == pytest.approx(2.0)
+    assert trade.pnl == pytest.approx(-2.0)       # flat price, lost only the swap
+    assert pf.equity() == pytest.approx(100_000.0 - 2.0)
+
+
+def test_swap_default_off_is_legacy():
+    fut = _fut()   # swap_annual_pct defaults to 0.0
+    sim = _sim(fut)
+    pf = Portfolio(100_000.0, tf_seconds=14400, futures=fut)
+    pos = pf.open_position(symbol="T", direction="long", qty=10.0, fill_price=100.0,
+                           ts=T0, stop=80.0, targets=[200.0], atr=2.0, strategy="x",
+                           score=70.0, fee=0.0)
+    week = pd.Timestamp("2024-01-08 00:00", tz="UTC")
+    assert sim.accrue_swap(pf, pos, _bar(week, 100, 100, 100, 100)) == pytest.approx(0.0)
+    assert pos.funding_paid == pytest.approx(0.0)
+    assert pf.cash == pytest.approx(100_000.0)
+
+
 # ── 4: liquidation bounds the loss at ~margin ────────────────────────────────
 
 def test_liquidation_triggers_and_bounds_loss():

@@ -69,6 +69,9 @@ class ExecutionSimulator:
             self._funding_rate = float(self.fut.funding_rate)
             self._funding_interval_s = float(self.fut.funding_interval_hours) * 3600.0
             self._funding_td = pd.Timedelta(hours=float(self.fut.funding_interval_hours))
+            # CFD swap: MT5 sign convention (negative annual pct = trader pays);
+            # resolve to the positive daily fraction of notional PAID per day.
+            self._swap_daily = -float(self.fut.swap_annual_pct) / 100.0 / 360.0
 
     def fee(self, notional: float) -> float:
         return abs(notional) * self.fee_rate
@@ -259,6 +262,34 @@ class ExecutionSimulator:
         pos.funding_paid += amt
         return amt
 
+    def accrue_swap(self, portfolio: Portfolio, pos: Position, bar: "BarView") -> float:
+        """Settle the CFD overnight swap for every whole 24h the position has
+        been held since the last settlement up to ``bar.ts``.
+
+        Unlike perpetual funding the charge is SYMMETRIC — longs and shorts
+        both pay ``|swap_annual_pct|/360`` of the mark notional per day held
+        (MT5 quotes a negative annual pct on both sides for a cost, e.g. FTMO
+        crypto CFDs at about -30).  Folded into ``funding_paid`` so it rides
+        the existing net-PnL fold and the trades/ledger "funding" column,
+        preserving ``final = initial + Σ pnl``.  Uses only elapsed bar time —
+        no future bars — so the no-lookahead invariant holds.
+        """
+        if not self.fut_on or self._swap_daily == 0.0:
+            return 0.0
+        last = pos.last_swap_ts or pos.entry_ts
+        try:
+            elapsed_s = (bar.ts - last).total_seconds()
+        except (TypeError, AttributeError):
+            return 0.0
+        n = int(elapsed_s // 86400.0)
+        if n <= 0:
+            return 0.0
+        pos.last_swap_ts = last + pd.Timedelta(days=n)
+        amt = self._swap_daily * pos.notional(bar.close) * n  # >0 = trader pays, either side
+        portfolio.cash -= amt
+        pos.funding_paid += amt
+        return amt
+
     def _check_liquidation(self, portfolio: Portfolio, pos: Position,
                            bar: "BarView") -> Trade | None:
         """Force-close the whole position at its maintenance-margin liquidation
@@ -305,6 +336,7 @@ class ExecutionSimulator:
         #    for a maintenance-margin liquidation (caps the loss at ~the margin).
         if self.fut_on:
             self.accrue_funding(portfolio, pos, bar)
+            self.accrue_swap(portfolio, pos, bar)
             liq = self._check_liquidation(portfolio, pos, bar)
             if liq is not None:
                 done.append(liq)

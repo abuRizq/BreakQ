@@ -195,6 +195,15 @@ class FuturesConfig:
     funding_rate: float = 0.0
     funding_interval_hours: float = 8.0  # funding charged every N hours (Binance USD-M = 8h)
     liquidation_fee_rate: float = 0.0125  # extra taker penalty on a forced liquidation (1.25%)
+    # CFD venue swap (overnight financing).  Annual percent of the position's
+    # mark notional in the MT5 sign convention (NEGATIVE = the trader pays;
+    # FTMO crypto CFDs quote about -30 on BOTH sides, i.e. ~8.3 bps per day
+    # held).  Unlike perpetual funding this is symmetric — longs AND shorts
+    # pay — so it cannot be approximated with ``funding_rate``.  Settled once
+    # per whole 24h the position is held, folded into the trade's net PnL like
+    # funding (the ledger/trades "funding" column carries both).  0.0 = off,
+    # preserving every validated result byte-for-byte.
+    swap_annual_pct: float = 0.0
 
 
 @dataclass
