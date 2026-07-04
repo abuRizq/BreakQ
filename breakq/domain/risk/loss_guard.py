@@ -56,13 +56,16 @@ class LossGuard:
     def __init__(self, cfg: DailyBrakeConfig, initial_equity: float):
         self.cfg = cfg
         self.base = cfg.initial_balance or initial_equity
-        self.brake_on = cfg.enabled and (cfg.daily_halt_loss > 0 or cfg.static_floor_loss > 0)
+        self.brake_on = cfg.enabled and (cfg.daily_halt_loss > 0
+                                         or cfg.daily_entry_halt_loss > 0
+                                         or cfg.static_floor_loss > 0)
         self.throttle_on = (cfg.throttle_enabled
                             and cfg.throttle_floor_loss > cfg.throttle_start_loss)
         self._day = None
         self._day_open_equity = float(initial_equity)
         self._last_equity = float(initial_equity)
         self.halted_today = False
+        self.entry_halted_today = False
         self.stopped = False
         self.halt_days = 0
 
@@ -83,18 +86,22 @@ class LossGuard:
     # ── daily brake + static floor ───────────────────────────────────────────
     @property
     def entries_blocked(self) -> bool:
-        """True while a daily halt or a permanent stop forbids new entries."""
-        return self.stopped or self.halted_today
+        """True while a daily halt, a soft daily entry cutoff, or a permanent
+        stop forbids new entries."""
+        return self.stopped or self.halted_today or self.entry_halted_today
 
     @property
     def block_reason(self) -> str:
         """Ledger reason for a blocked entry: the permanent static-floor stop
-        takes precedence over a daily halt; "" when entries are allowed.  Owning
-        this here keeps the BLOCKED_BRAKE vocabulary out of every caller."""
+        takes precedence over a daily halt, which takes precedence over the soft
+        entry cutoff; "" when entries are allowed.  Owning this here keeps the
+        BLOCKED_BRAKE vocabulary out of every caller."""
         if self.stopped:
             return "static_floor_stop"
         if self.halted_today:
             return "daily_brake_halt"
+        if self.entry_halted_today:
+            return "daily_entry_halt"
         return ""
 
     def evaluate(self, ts, equity: float) -> GuardDecision:
@@ -110,6 +117,7 @@ class LossGuard:
             self._day = day
             self._day_open_equity = self._last_equity
             self.halted_today = False
+            self.entry_halted_today = False
         self._last_equity = equity
         if (not self.stopped and cfg.static_floor_loss > 0
                 and equity <= self.base * (1.0 - cfg.static_floor_loss)):
@@ -120,6 +128,13 @@ class LossGuard:
             self.halted_today = True
             self.halt_days += 1
             return GuardDecision(flatten=True, reason="daily_brake_halt")
+        # Soft daily entry cutoff: past this intraday loss the day is a
+        # write-off for NEW risk, but the surviving book keeps working its
+        # stops/targets -- no flatten, so the decision stays a no-op.
+        if (not self.stopped and not self.entry_halted_today
+                and cfg.daily_entry_halt_loss > 0
+                and equity <= self._day_open_equity * (1.0 - cfg.daily_entry_halt_loss)):
+            self.entry_halted_today = True
         return _NOOP_DECISION
 
     def settle(self, equity: float) -> None:
@@ -135,6 +150,7 @@ class LossGuard:
             "day_open_equity": self._day_open_equity,
             "last_equity": self._last_equity,
             "halted_today": self.halted_today,
+            "entry_halted_today": self.entry_halted_today,
             "stopped": self.stopped,
             "halt_days": self.halt_days,
         }
@@ -145,5 +161,6 @@ class LossGuard:
         self._day_open_equity = float(state.get("day_open_equity", self._day_open_equity))
         self._last_equity = float(state.get("last_equity", self._last_equity))
         self.halted_today = bool(state.get("halted_today", False))
+        self.entry_halted_today = bool(state.get("entry_halted_today", False))
         self.stopped = bool(state.get("stopped", False))
         self.halt_days = int(state.get("halt_days", 0))

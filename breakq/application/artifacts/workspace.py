@@ -76,13 +76,17 @@ class RunWorkspace:
         log.debug("run workspace created at %s", self.root)
 
     def _unique_root(self, run_id: str) -> Path:
-        candidate = self.runs_dir / run_id
-        if not candidate.exists():
-            return candidate
-        for n in range(1, 1000):
-            alt = self.runs_dir / f"{run_id}-{n}"
-            if not alt.exists():
-                return alt
+        # Atomically CLAIM the directory (mkdir with exist_ok=False) instead of
+        # check-then-create: two runs started in the same second would otherwise
+        # both see the candidate as free and mix their artifacts in one dir.
+        candidates = (self.runs_dir / run_id,
+                      *(self.runs_dir / f"{run_id}-{n}" for n in range(1, 1000)))
+        for candidate in candidates:
+            try:
+                candidate.mkdir(parents=True, exist_ok=False)
+                return candidate
+            except FileExistsError:
+                continue
         raise RuntimeError(f"could not allocate a unique run dir for {run_id}")
 
     # ── tier paths ────────────────────────────────────────────────

@@ -65,6 +65,13 @@ class DailyBrakeConfig:
         and stop opening new positions until the next UTC day.  Set it strictly
         BELOW the real daily-loss limit so one further bar's slippage cannot
         push the realized day-loss past the limit.
+      * soft DAILY ENTRY cutoff (``daily_entry_halt_loss``): when equity falls
+        this fraction below the day-open equity, stop opening NEW positions for
+        the rest of the UTC day WITHOUT flattening -- existing positions keep
+        their stops/targets/trail.  Set it below ``daily_halt_loss`` to break
+        the classic breach anatomy (a stop-out cluster followed by same-day
+        re-entries that get stopped into a second cluster) while letting the
+        surviving book finish its day.  0 = off.
       * static FLOOR (``static_floor_loss``): when equity falls this fraction
         below the static ``initial_balance`` (0 => ``backtest.initial_equity``),
         flatten and halt for the *rest of the run* -- a permanent kill-switch.
@@ -84,6 +91,7 @@ class DailyBrakeConfig:
     enabled: bool = False
     initial_balance: float = 0.0   # 0 = use backtest.initial_equity as the static base
     daily_halt_loss: float = 0.0   # 0 = off; flatten + halt for the UTC day at this intraday loss vs day-open equity
+    daily_entry_halt_loss: float = 0.0  # 0 = off; block NEW entries (no flatten) for the UTC day at this loss vs day-open
     static_floor_loss: float = 0.0  # 0 = off; flatten + permanently stop at this loss vs initial_balance
     # ── responsive floor throttle: de-risk PROGRESSIVELY as loss-from-initial
     #    approaches the floor, instead of the blunt static-floor kill.  Scales

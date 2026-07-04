@@ -14,22 +14,30 @@
 #   (1) max DAILY loss  must never exceed  5% of the initial balance
 #   (2) max TOTAL loss  must never exceed 10% of the initial balance
 #
-# ── THIS IS THE AGGRESSIVE (CAGR >= 60%) BOOK — read the residual-risk caveat ──
+# ── THIS IS THE AGGRESSIVE BOOK — read the residual-risk + venue-return caveats ──
 # Requirement (2) is loss-from-INITIAL (the FTMO STATIC floor), NOT peak-to-trough
-# drawdown, so it has a huge margin (full-history loss-from-initial -1.23%; the
-# static floor + responsive throttle hard-bound it < 10%).  The **daily 5% rule is
-# the sole binding constraint**, and at this sizing it is held at a KNIFE-EDGE:
-#   * On history the worst UTC-day is -4.98% (0.02% inside the line); the
-#     daily_brake (daily_halt_loss 0.04) flattens + halts a multi-bar bleed day.
-#   * BUT the daily line here is STATISTICAL, not the hard guarantee the
-#     conservative book has: a single 4h bar worse than the -4.63% worst-ever (a
-#     correlated cluster of majors gapping their stops) would breach 5%, and no
-#     guard can pre-empt a single bar.  A thin daily buffer is INHERENT to 60%
-#     CAGR on 4h crypto (see ftmo-aggressive.yaml for the full sizing derivation).
+# drawdown; the static floor + responsive throttle hard-bound it < 10%.  The
+# **daily 5% rule is the sole binding constraint**.  Re-validated 2026-07-04
+# DIRECTLY ON THE FTMO MT5 FEED (this file's actual venue + 11-symbol universe):
+#   * The binance-tuned single 0.04 halt BREACHED on venue history (worst day
+#     -5.37%): a correlated stop-out cluster, then same-day re-entries stopped
+#     into a second cluster.  The two-stage guard below (entry cutoff -2% +
+#     hard halt -3%) breaks that anatomy: worst venue day -4.77%, ZERO days
+#     <= -5% over the full history, worst-start stresses held + recovered.
+#   * The daily line is still STATISTICAL, not the conservative book's hard
+#     guarantee: a single 4h bar worse than history's worst (a correlated
+#     cluster of majors gapping their stops) would breach 5%, and no guard can
+#     pre-empt a single bar.
+#   * RETURN REALITY ON THIS VENUE: the FTMO CFD feed (tick volume, 24/5 gaps,
+#     11 symbols, shallow SOL/FET history) holds Sharpe ~1.0-1.1 => CAGR ~15%
+#     at this FTMO-compliant sizing — far below the binance-feed 61% the
+#     ftmo-aggressive.yaml basis validates.  60% CAGR is NOT reachable on this
+#     feed by configuration (measured 2026-07-04: MR overlay, universe
+#     expansion and vol_z recalibration all rejected on venue data).
 #   >>> If a HARD never-touch daily guarantee matters more than return, deploy the
-#   >>> CONSERVATIVE book instead: config/ftmo-live.yaml (CAGR ~24.5%, provable
-#   >>> no-breach band).  Choose this file only when CAGR >= 60% is mandated AND
-#   >>> the statistical daily line is acceptable on a DEMO/CHALLENGE evaluation.
+#   >>> CONSERVATIVE book instead: config/ftmo-live.yaml (provable no-breach
+#   >>> band).  Choose this file for the max-return FTMO-compliant book on a
+#   >>> DEMO/CHALLENGE evaluation, knowing the statistical daily line above.
 #
 # ── SAFETY MODEL — off and safe by default (three independent locks) ──
 #   breakq live --config config/ftmo-aggressiveMT5Live.yaml
@@ -89,19 +97,27 @@ risk:
 
   # ── FTMO mechanical loss guard — ACTIVE daily enforcer + RESPONSIVE floor throttle ──
   # Driven on the broker's REAL account equity by the live trader (the SAME
-  # LossGuard the backtest validates).  daily_halt_loss 0.04 actively caps the
-  # multi-bar bleed tail so the worst DAY stays < 5% (req 1); the responsive
-  # throttle de-risks size + heat progressively as loss-from-initial nears the
-  # floor (req 2), so a fresh account survives a deep early drawdown instead of a
-  # blunt static-floor kill.  static_floor_loss 0.093 is the deep last-resort
-  # backstop (throttled positions => its overshoot is hard-bounded < 10%).  See
-  # ftmo-aggressive.yaml for the full worst-start stress derivation.
+  # LossGuard the backtest validates).  Retuned 2026-07-04 ON THE FTMO VENUE FEED
+  # (the binance-tuned 0.04 halt alone BREACHED the 5% line on venue history:
+  # worst day -5.37% on 2026-05-04 — a stop-out cluster followed by same-day
+  # re-entries stopped into a second cluster).  Two-stage daily defense:
+  #   * daily_entry_halt_loss 0.02 — SOFT cutoff: at -2% vs day-open, no NEW
+  #     entries for the rest of the UTC day (no flatten; the surviving book keeps
+  #     its stops/targets).  Breaks the re-entry half of the breach anatomy.
+  #   * daily_halt_loss 0.03 — HARD brake: at -3% intraday, flatten + halt the day.
+  # Measured on full venue history at r=0.0115: worst day -4.77%, ZERO days
+  # <= -5%; worst-start stresses (entering at the 2021-10-26 / 2025-12-01 peaks,
+  # $10k anchor) bottom -9.10% / -7.62% loss-from-initial and RECOVER — both FTMO
+  # lines held mechanically.  The responsive throttle de-risks size + heat
+  # progressively as loss-from-initial nears the floor (req 2); static_floor_loss
+  # 0.093 is the deep last-resort backstop (throttled => overshoot bounded < 10%).
   # IMPORTANT: initial_balance is the STATIC base both loss lines are measured
   # from — set it (and backtest.initial_equity) to your real FTMO account size.
   daily_brake:
     enabled: true
     initial_balance: 10000.0     # <-- THIS FTMO trial is $10k; set to 25000/100000/200000 for a funded account
-    daily_halt_loss: 0.04        # flatten + halt the UTC day at -4% intraday (req 1 enforcer)
+    daily_halt_loss: 0.03        # flatten + halt the UTC day at -3% intraday (req 1 hard enforcer)
+    daily_entry_halt_loss: 0.02  # soft cutoff: block NEW entries for the day at -2% (no flatten)
     static_floor_loss: 0.093     # deep last-resort flatten + permanent stop (throttled => <10% bound)
     # responsive floor throttle (req 2): de-risk as loss-from-initial nears the floor
     throttle_enabled: true

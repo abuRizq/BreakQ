@@ -98,6 +98,54 @@ def test_settle_carries_post_flatten_equity_to_next_day_open():
     assert g.evaluate(pd.Timestamp("2026-01-02 06:00", tz="UTC"), 93_000.0).reason == "daily_brake_halt"
 
 
+def test_entry_halt_blocks_new_entries_without_flatten():
+    g = LossGuard(_cfg(enabled=True, daily_halt_loss=0.03,
+                       daily_entry_halt_loss=0.02), INIT)
+    assert g.brake_on is True
+    g.evaluate(pd.Timestamp("2026-01-01 00:00", tz="UTC"), INIT)   # day open = 100k
+    # -1% intraday: below both triggers, entries stay open
+    assert g.evaluate(pd.Timestamp("2026-01-01 04:00", tz="UTC"), 99_000.0).flatten is False
+    assert g.entries_blocked is False
+    # -2.5% intraday: past the SOFT cutoff but short of the hard brake ->
+    # NO flatten, but new entries are refused for the rest of the day
+    d = g.evaluate(pd.Timestamp("2026-01-01 08:00", tz="UTC"), 97_500.0)
+    assert d.flatten is False
+    assert g.entries_blocked is True and g.block_reason == "daily_entry_halt"
+    assert g.halted_today is False and g.halt_days == 0
+    # the day keeps bleeding to -3%: the HARD brake still fires and outranks
+    # the soft cutoff in the ledger vocabulary
+    d2 = g.evaluate(pd.Timestamp("2026-01-01 12:00", tz="UTC"), 96_900.0)
+    assert d2.flatten and d2.reason == "daily_brake_halt"
+    assert g.block_reason == "daily_brake_halt"
+
+
+def test_entry_halt_resets_next_day_and_survives_restart():
+    g = LossGuard(_cfg(enabled=True, daily_entry_halt_loss=0.02), INIT)
+    g.evaluate(pd.Timestamp("2026-01-01 00:00", tz="UTC"), INIT)
+    g.evaluate(pd.Timestamp("2026-01-01 08:00", tz="UTC"), 97_500.0)   # -2.5% -> cutoff
+    assert g.entries_blocked is True
+
+    # a live restart mid-day must not forget the cutoff
+    restored = LossGuard(_cfg(enabled=True, daily_entry_halt_loss=0.02), INIT)
+    restored.load_state(g.state_dict())
+    assert restored.entry_halted_today is True and restored.entries_blocked is True
+    assert restored.block_reason == "daily_entry_halt"
+
+    # new UTC day: the cutoff clears (day-open re-anchors on the carried equity)
+    restored.evaluate(pd.Timestamp("2026-01-02 00:00", tz="UTC"), 97_500.0)
+    assert restored.entries_blocked is False and restored.block_reason == ""
+
+
+def test_entry_halt_default_off_is_inert():
+    # daily_entry_halt_loss defaults to 0.0: an intraday bleed short of the hard
+    # brake must not block entries (byte-for-byte legacy behaviour)
+    g = LossGuard(_cfg(enabled=True, daily_halt_loss=0.03), INIT)
+    g.evaluate(pd.Timestamp("2026-01-01 00:00", tz="UTC"), INIT)
+    g.evaluate(pd.Timestamp("2026-01-01 08:00", tz="UTC"), 97_500.0)   # -2.5%
+    assert g.entries_blocked is False and g.entry_halted_today is False
+    assert "entry_halted_today" in g.state_dict()
+
+
 def test_disabled_guard_is_inert():
     g = LossGuard(_cfg(enabled=False, static_floor_loss=0.01, daily_halt_loss=0.01), INIT)
     assert g.brake_on is False
