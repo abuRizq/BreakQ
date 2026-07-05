@@ -15,9 +15,7 @@
 # arbitrage of the venue quote feed (which FTMO prohibits).
 #
 # ── THE BOOK (validated 2026-07-05 on the binance_futures feed, SWAP-HONEST) ──
-# Breakout (continuation) + the portfolio-validated mean-reversion shorts leg
-# (snap-back) — the two structurally-inverse edges from config/backtest-portfolio
-# — at the aggressive risk dial, with FULL LET-RUN exits (tp1 0.0: live-faithful
+# Breakout (continuation) edge at the aggressive risk dial, with FULL LET-RUN exits (tp1 0.0: live-faithful
 # on FTMO's default HEDGING accounts, which skip the TP1 scale-out anyway) and
 # a tightened 2.0-ATR chandelier trail doing the exit work.
 # All numbers charge FTMO's -30%/yr both-sides CFD swap + 5 bps slippage +
@@ -268,29 +266,9 @@ ledger:
 fundamentals:
   enabled: false
 
-# ── Strategies: the validated PORTFOLIO pair (structurally inverse edges) ──
+# ── Strategy: breakout only ──
 strategies:
   breakout:
     enabled: true
     max_width_atr: 3.5
     vol_z_min: 1.5
-  mean_reversion:                # the portfolio-validated shorts-tilted leg
-    enabled: true
-    lookback: 20
-    bb_k: 1.6
-    rsi_oversold: 1.0            # longs off — the validated shorts tilt
-    rsi_overbought: 65.0
-    adx_max: 28.0
-    use_trend_filter: true
-    max_stretch_atr: 1.25
-
-# Blended weighting (the portfolio book's): structure carries most weight so
-# neither leg is starved by the shared min_score gate.
-score_weights:
-  trend: 0.18
-  velocity: 0.18
-  volume: 0.22
-  quality: 0.05
-  structure: 0.37
-  rs: 0.00
-  news: 0.00

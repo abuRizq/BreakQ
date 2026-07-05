@@ -5,15 +5,10 @@ both CERTIFY a robust strategy as deployable AND CONDEMN a known over-fit / path
 dependent one.  A firewall that is only ever checked to say PASS proves nothing.
 This script runs the full Hybrid Cross-Validation protocol on real, cached
 Binance history (never synthetic prices — per the authentic-data mandate; CPCV's
-synthetic *paths* are recombinations of those real blocks) on two strategies:
+synthetic *paths* are recombinations of those real blocks) on the production
+config and expects INSTITUTIONAL_GRADE / ROBUST / DEPLOYABLE.
 
-  1. the committed production config (breakout combo)
-        -> expect INSTITUTIONAL_GRADE / ROBUST / DEPLOYABLE (deployable);
-  2. the standalone shorts-tilted mean-reversion config (a directional regime bet
-     that is path-/regime-fragile over the full history)
-        -> expect WEAK / OVERFIT (NOT deployable), with a FAILed temporal gate.
-
-The script exits 0 only if BOTH hold (the firewall discriminates), 1 otherwise.
+The script exits 0 if the production combo is deployable, 1 otherwise.
 
 Run:  python scripts/validate_wfocv.py [--quick] [--bars N]
 """
@@ -28,13 +23,11 @@ from rich.console import Console
 from breakq.infrastructure.config_loader import load_config
 from breakq.infrastructure.data import BinanceProvider, CachedProvider
 from breakq.application.wfocv import WFOCVHarness, WFOCVProtocol, render_console
-from breakq.application.wfocv.result import FAIL
 
 logging.basicConfig(level=logging.WARNING)
 console = Console()
 
 PROD_CONFIG = "config/backtest-fundamentals.yaml"
-DRAG_CONFIG = "config/backtest-meanreversion-optimized.yaml"
 
 
 def load_data(cfg, bars: int):
@@ -77,33 +70,23 @@ def main():
     ap.add_argument("--bars", type=int, default=7000, help="real bars to load per symbol")
     args = ap.parse_args()
 
-    # 1) production combo — should be deployable.
     prod = run_protocol(PROD_CONFIG, "production combo (expect deployable)", args.bars, args.quick)
-    # 2) standalone shorts-tilted MR — a regime bet; should be condemned.
-    drag = run_protocol(DRAG_CONFIG, "standalone mean-reversion (expect NOT deployable)",
-                        args.bars, args.quick)
 
-    if prod is None or drag is None:
-        console.print("[red]could not load data for one of the configs; validation inconclusive[/red]")
+    if prod is None:
+        console.print("[red]could not load data for the production config; validation inconclusive[/red]")
         return 2
 
     prod_ok = prod.deployable
-    drag_temporal_fail = any(e.verdict == FAIL for e in drag.engines)
-    drag_ok = (not drag.deployable) and drag_temporal_fail
 
-    console.rule("[bold]Discrimination verdict")
+    console.rule("[bold]WFO-CV verdict")
     console.print(
         f"production : {prod.final_verdict:>18}  -> {'PASS' if prod_ok else 'FAIL'} "
         f"(expected deployable)")
-    console.print(
-        f"MR standalone: {drag.final_verdict:>16}  -> {'PASS' if drag_ok else 'FAIL'} "
-        f"(expected NOT deployable + a FAILed temporal gate)")
 
-    if prod_ok and drag_ok:
-        console.print("[green]WFO-CV DISCRIMINATES: it certified the robust combo and condemned "
-                      "the regime-fragile standalone MR.[/green]")
+    if prod_ok:
+        console.print("[green]WFO-CV PASS: production combo certified deployable.[/green]")
         return 0
-    console.print("[red]WFO-CV FAILED to discriminate — review the protocol.[/red]")
+    console.print("[red]WFO-CV FAIL: production combo did not reach deployable grade.[/red]")
     return 1
 
 

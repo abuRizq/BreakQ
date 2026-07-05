@@ -18,7 +18,7 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from conftest import make_breakout_df, make_meanrev_df
+from conftest import make_breakout_df
 
 from breakq.shared.config import EngineConfig, DEFAULT_SCORE_WEIGHTS
 from breakq.domain.models import Signal
@@ -29,7 +29,6 @@ from breakq.domain.narration import (
 from breakq.domain.risk import position_size
 from breakq.domain.signals import enrich
 from breakq.domain.signals.breakout import DonchianBreakout
-from breakq.domain.signals.meanreversion import MeanReversion
 from breakq.domain.execution.orders import SymbolFilters
 from breakq.application.scanning.scanner import Scanner
 from breakq.application.live import LiveTrader
@@ -97,19 +96,6 @@ def test_breakout_explain_matches_mask_everywhere(params):
                                  _random_walk_df())
     _assert_explain_matches_mask(DonchianBreakout(dict(params)),
                                  make_breakout_df())
-
-
-@pytest.mark.parametrize("params", [
-    {},
-    {"bb_k": 1.0, "rsi_oversold": 60.0, "rsi_overbought": 40.0,
-     "adx_max": 99.0, "max_stretch_atr": 1.5},               # permissive
-    {"use_trend_filter": False},
-])
-def test_meanreversion_explain_matches_mask_everywhere(params):
-    _assert_explain_matches_mask(MeanReversion(dict(params)), _random_walk_df())
-    _assert_explain_matches_mask(MeanReversion(dict(params)), make_meanrev_df())
-    _assert_explain_matches_mask(MeanReversion(dict(params)),
-                                 make_meanrev_df(direction="up"))
 
 
 def test_explain_carries_numbers_and_prose():

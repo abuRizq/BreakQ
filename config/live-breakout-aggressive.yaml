@@ -106,7 +106,7 @@ risk:
   # ── Auto-Sweep / Profit Harvesting (off) ──
   auto_withdraw:
     enabled: false
-    base_capital: 100000.0
+    base_capital: 8100.0
 
 execution:
   slippage_bps: 5.0
