@@ -1,0 +1,280 @@
+# ════════════════════════════════════════════════════════════════════════════
+# ftmo-hybrid-live.yaml — the HYBRID SIGNAL-FEED FTMO book: signals computed on
+# the binance_futures feed, orders executed on the REAL FTMO account via
+# MetaTrader 5.  The highest-return FTMO-compliant book in the repo.
+#
+# ── WHY A HYBRID FEED (the 2026-07-05 gap decomposition) ──
+# The same strategy, same costs, same window scores Sharpe 1.31 on binance
+# klines vs 0.83 on FTMO's own CFD feed: the venue's tick-volume (which starves
+# the vol_z gate) and its CFD price series destroy ~0.5 Sharpe of edge BEFORE
+# costs.  A desk fixes that the standard way: SIGNAL on the best data, EXECUTE
+# on the venue that must fill you.  `scan.symbol_map` below does exactly that —
+# the whole engine (scanner, backtester, live trader, broker) speaks the FTMO
+# ticker (BTCUSD) while the feed serves the mapped binance kline (BTCUSDT).
+# This is bar-close signal generation with multi-day holds — NOT latency/gap
+# arbitrage of the venue quote feed (which FTMO prohibits).
+#
+# ── THE BOOK (validated 2026-07-05 on the binance_futures feed, SWAP-HONEST) ──
+# Breakout (continuation) + the portfolio-validated mean-reversion shorts leg
+# (snap-back) — the two structurally-inverse edges from config/backtest-portfolio
+# — at the aggressive risk dial, with FULL LET-RUN exits (tp1 0.0: live-faithful
+# on FTMO's default HEDGING accounts, which skip the TP1 scale-out anyway) and
+# a tightened 2.0-ATR chandelier trail doing the exit work.
+# All numbers charge FTMO's -30%/yr both-sides CFD swap + 5 bps slippage +
+# 4 bps commission + the TCA impact model, on the 11 FTMO-tradeable majors.
+#
+# ── THE SIZING FRONTIER (full history 2020-07 -> 2026-07; pick your dial) ──
+#   r 0.0115 (buffered):   CAGR 50.4% | worst day -4.51% (0.49% buffer)
+#   r 0.0125 (THIS FILE):  CAGR 59.0% | worst day -4.89% (0.11% buffer)
+#   r 0.0127 (the wall):   CAGR 59.4% | worst day -4.96% — r 0.013 BREACHES.
+# The dial flattens past 0.0125 because the daily brake clips more days (and a
+# looser 0.035 halt measures WORSE, 58.9% — the two-stage guard is optimal),
+# so 0.0125 captures ~all the return at ~3x the wall's daily buffer.
+# THIS FILE's own run (the $10k account basis, runs/20260705T111259Z):
+#   CAGR 60.5% | Sharpe 1.80 | Sortino 2.12 | PF 1.66 | 675 trades (~113/yr)
+#   worst UTC day -4.89% | ZERO days <= -5% | worst loss-from-initial -4.96%
+#   (2020-12, throttle-managed, recovered; -7.23% on the harsher $100k
+#   research basis — both far inside the 10% line).
+# Worst-start stresses AT THE WALL (r 0.0127, bounding this dial from above):
+# 2021-10-26 peak and 2025-12-01 peak both ZERO days <= -5%, LFI -0.38% /
+# -2.46%, recovered.  QSIM: IMMUNE (this exact structure, at 0.0115 and at the
+# wall).  Robustness Framework (breakout basis, same feed/costs/universe):
+# ROBUST 80 — QSIM IMMUNE 0.96 | MOFP ACCEPTABLE C | WFO-CV INSTITUTIONAL 86.
+#
+# vs the venue-feed book (config/ftmo-aggressiveMT5Live.yaml): CAGR 16.4%,
+# Sharpe 0.89, ~41 trades/yr.  The hybrid feed recovers the feed-quality gap;
+# the remaining distance to the binance-basis 61% is universe breadth FTMO
+# does not offer (SUI/INJ) + the swap itself.
+#
+# ── HARD FTMO MANDATE (both limits vs the *initial* balance) ──
+#   (1) max DAILY loss  < 5%  -> worst day -4.89%, ZERO breaches over 6 yr and
+#       all worst-start stresses; two-stage daily guard (entry cutoff -2% +
+#       hard flatten -3%) enforces it intraday on the broker's REAL equity.
+#       KNIFE-EDGE BY CHOICE (the 60%-CAGR mandate): a single 4h bar worse
+#       than history's worst would breach, and no guard can pre-empt one bar.
+#       Set risk_per_trade: 0.0115 for the buffered posture (CAGR 50.4%), or
+#       deploy config/ftmo-live.yaml for a HARD daily guarantee.
+#   (2) max TOTAL loss  < 10% -> loss-from-initial worst -7.23%; the responsive
+#       throttle de-risks size+heat from -3% and the 0.093 static floor is the
+#       deep backstop, hard-bounding the line.
+#
+# ── LIVE-FIDELITY CAVEATS (honest register) ──
+#   * Fills happen at FTMO CFD quotes, signals at binance bar closes: the
+#     basis between the two is bps-scale on the majors and is inside the 5 bps
+#     slippage model on average, but the thin-book minors (ADA/DOGE ~12-17 bps,
+#     AVA/DOT/NER ~29-35 bps half-spread) run wider — expect some per-trade
+#     slippage vs backtest on those names.
+#   * FTMO daily maintenance breaks can reject an order for a minute — the
+#     trader's retry/backoff handles it; the stale-signal gate refuses entries
+#     older than 0.75 bars, exactly like the backtest's next-open fill.
+#   * On a long-running funded account, harvest profits (FTMO payouts) so the
+#     account stays near its initial balance: both FTMO loss lines are STATIC
+#     dollar lines off the initial balance, and the guard's day-open/initial
+#     anchors match them exactly when equity ~ initial.
+#
+# ── SAFETY MODEL — off and safe by default (three independent locks) ──
+#   breakq live --config config/ftmo-hybrid-live.yaml
+#       -> DRY-RUN against an in-memory exchange (no order leaves the machine).
+#   breakq live --live --testnet --config config/ftmo-hybrid-live.yaml
+#       -> your FTMO **demo / free-trial** MT5 account (real orders, fake money).
+#   breakq live --live --mainnet --confirm-live --config config/ftmo-hybrid-live.yaml
+#       -> your FTMO **funded / challenge** account — REAL evaluation, and ONLY if
+#          `live.confirm_live: true` is ALSO set below.
+#
+# ── PREREQUISITES ──
+#   Same as config/ftmo-aggressiveMT5Live.yaml (MT5 terminal logged into a SWING
+#   account, Algo Trading enabled, `python scripts/ftmo_preflight.py --config
+#   config/ftmo-hybrid-live.yaml` green) PLUS a working internet route to
+#   fapi.binance.com — the signal feed.  If binance is unreachable the scanner
+#   cycle fails safe (retry/backoff + circuit breaker; positions keep their
+#   server-side stops).  Password only via $env:BREAKQ_MT5_PASSWORD.
+# ════════════════════════════════════════════════════════════════════════════
+
+risk:
+  # ── Exit structure: FULL LET-RUN (validated 2026-07-05 on this feed) ──
+  # tp1 0.0 + trail 2.0 beats banking half at TP1 here (CAGR 46.3% -> 50.4% at
+  # equal Sharpe, measured at r 0.0115): on binance-quality signals the winners
+  # the swap must pay for are exactly the ones TP1 cuts.  Also live-faithful on
+  # HEDGING accounts.
+  stop_atr_mult: 2.0
+  target_r_multiples: [2.0, 3.5, 5.0]
+
+  # ── Bet size: r=0.0125 — the mandate dial (see the sizing frontier above) ──
+  # Worst day -4.89% / zero days <= -5% over the full history and the
+  # worst-start stresses; the daily 5% line is the sole binding constraint.
+  # 0.0115 = the buffered posture (CAGR 50.4%, 0.49% buffer); 0.013 BREACHES.
+  risk_per_trade: 0.0125
+  max_position_pct: 1.00
+  max_open_positions: 6
+  min_score: 50.0                # the blended-book gate (portfolio weights below)
+  allow_short: true
+
+  # ── Correlation-aware portfolio heat governor ──
+  max_portfolio_heat: 0.0416     # 3.33 x r (the certified ratio)
+  corr_lookback: 30
+  corr_floor: 0.0
+  heat_brake_loss: 0.0625        # 5 x r — rolling realized-loss entry pause
+  heat_brake_lookback: 42
+
+  # ── FTMO mechanical loss guard — two-stage daily enforcer + floor throttle ──
+  # Driven on the broker's REAL equity by the live trader (the same LossGuard
+  # the backtest validates).  The two-stage guard measurably IMPROVES this book
+  # (the -2% entry cutoff kills same-day re-entry losses: +1 CAGR pt AND 0.44%
+  # more daily buffer vs the single-stage 0.04 halt).
+  daily_brake:
+    enabled: true
+    initial_balance: 10000.0     # <-- set to your real FTMO account size (with backtest.initial_equity)
+    daily_halt_loss: 0.03        # HARD: flatten + halt the UTC day at -3% intraday
+    daily_entry_halt_loss: 0.02  # SOFT: block NEW entries for the day at -2% (no flatten)
+    static_floor_loss: 0.093     # deep last-resort flatten + permanent stop (<10% bound)
+    throttle_enabled: true
+    throttle_start_loss: 0.03    # de-risk size + heat from -3% loss-from-initial
+    throttle_floor_loss: 0.09
+    throttle_min_scale: 0.10
+
+  auto_withdraw:
+    enabled: false
+    base_capital: 10000.0
+
+execution:
+  slippage_bps: 5.0
+  commission_bps: 4.0
+  tp1_fraction: 0.0              # FULL LET-RUN (see risk block) — hedging-live-faithful
+  breakeven_after_tp1: true
+  trail_atr_mult: 2.0            # tightened chandelier — the working exit for this book
+  exit_at_final_target: true
+  tca:
+    enabled: true
+    gamma_constant: 0.2
+    vol_ratio_cap: 3.0
+    simulated_capital: 0.0
+    max_participation_rate: 0.10
+    maker_spread_bps: 1.0
+    taker_spread_bps: 5.0
+    gap_multiplier: 2.0
+  # The futures block is a BACKTEST cost model (MT5 fills via the firm's real
+  # margin + swap); `leverage` also caps the OMS pre-trade margin at 2x.
+  futures:
+    enabled: true
+    leverage: 2.0
+    maintenance_margin_rate: 0.005
+    funding_rate: 0.0            # CFDs charge swap, not perp funding
+    funding_interval_hours: 8.0
+    # FTMO crypto CFDs swap ~-30%/yr BOTH sides (~8.3 bps/day of notional held)
+    # — every headline number above already charges it.  MT5 sign convention.
+    swap_annual_pct: -30.0
+
+# ── LIVE EXECUTION CONTROL PLANE (mirrors ftmo-aggressiveMT5Live.yaml) ──────
+live:
+  enabled: true
+  broker: mt5                    # execution venue: MetaTrader 5 (FTMO)
+  dry_run: false                 # MASTER SWITCH (CLI --live still required to leave dry-run)
+  testnet: true                  # true => DEMO account; false => REAL (funded/challenge)
+  confirm_live: false            # must be true (AND --confirm-live AND --mainnet) for real capital
+  mt5_login: 0                   # 0 => attach to the logged-in terminal
+  mt5_server: "FTMO-Demo"
+  mt5_terminal_path: ""
+  broker_api_secret_env: BREAKQ_MT5_PASSWORD
+  mt5_magic: 990906              # distinct from the venue-feed book (990905) so the two never collide
+  mt5_deviation_points: 20
+  quote_asset: USD
+  leverage: 2
+  dry_run_equity: 10000.0
+  poll_seconds: 0
+  manage_poll_seconds: 60        # intraday loss-line sweeps on real equity
+  max_signal_age_bars: 0.75
+  reconcile_on_start: true
+  trail_enabled: true
+  protect_orphans: true
+  max_open_positions: 0
+  max_position_notional: 0.0
+  max_gross_exposure: 2.0
+  min_free_margin_frac: 0.05
+  max_consecutive_errors: 5
+  kill_switch_file: ""
+
+scan:
+  # ── THE HYBRID FEED ──
+  # Signals come from binance USD-M perpetual klines (real volume, the feed the
+  # edge is validated on); the engine + broker speak the FTMO tickers.  The
+  # symbol_map presents each venue ticker's data from the mapped binance symbol.
+  provider: binance_futures
+  symbols: [BTCUSD, ETHUSD, SOLUSD, BNBUSD, ADAUSD, DOGEUSD, AVAUSD, LNKUSD, DOTUSD, NERUSD, FETUSD]
+  symbol_map:
+    BTCUSD: BTCUSDT
+    ETHUSD: ETHUSDT
+    SOLUSD: SOLUSDT
+    BNBUSD: BNBUSDT
+    ADAUSD: ADAUSDT
+    DOGEUSD: DOGEUSDT
+    AVAUSD: AVAXUSDT             # FTMO abbreviates AVAX -> AVAUSD
+    LNKUSD: LINKUSDT             #                  LINK -> LNKUSD
+    DOTUSD: DOTUSDT
+    NERUSD: NEARUSDT             #                  NEAR -> NERUSD
+    FETUSD: FETUSDT
+  # SUI/INJ are omitted: FTMO offers no SUI or INJ CFDs, and orders must fill
+  # on FTMO — the hybrid feed cannot conjure a tradeable instrument.
+  timeframe: 4h
+  lookback_bars: 420
+  poll_seconds: 300
+  cooldown_bars: 12
+  # Bar-aligned cadence on the SIGNAL feed's clock: binance stamps bars on UTC,
+  # so full scans fire seconds after each UTC 4h close (00/04/08/12/16/20).
+  align_to_bar: true
+  bar_close_grace_s: 10.0
+  bar_sync_retries: 5
+  bar_sync_backoff_s: 3.0
+
+backtest:
+  initial_equity: 10000.0        # static base for the loss guard (match your FTMO size)
+  bars: 13000
+  warmup_bars: 210
+
+paths:
+  db_path: data/breakq.db
+  runs_dir: runs
+  sessions_dir: sessions
+  jsonl_path: sessions/signals.jsonl
+  cache_dir: .cache
+
+alerts:
+  console: true
+  jsonl: true
+  webhook_url: ""
+
+ledger:
+  enabled: true
+  path_template: "sessions/{mode}/ledger_{date}.jsonl"
+  buffer_size: 50
+  include_vetoed: true
+  compress_on_close: false
+
+fundamentals:
+  enabled: false
+
+# ── Strategies: the validated PORTFOLIO pair (structurally inverse edges) ──
+strategies:
+  breakout:
+    enabled: true
+    max_width_atr: 3.5
+    vol_z_min: 1.5
+  mean_reversion:                # the portfolio-validated shorts-tilted leg
+    enabled: true
+    lookback: 20
+    bb_k: 1.6
+    rsi_oversold: 1.0            # longs off — the validated shorts tilt
+    rsi_overbought: 65.0
+    adx_max: 28.0
+    use_trend_filter: true
+    max_stretch_atr: 1.25
+
+# Blended weighting (the portfolio book's): structure carries most weight so
+# neither leg is starved by the shared min_score gate.
+score_weights:
+  trend: 0.18
+  velocity: 0.18
+  volume: 0.22
+  quality: 0.05
+  structure: 0.37
+  rs: 0.00
+  news: 0.00

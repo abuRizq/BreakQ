@@ -261,6 +261,59 @@ class SyntheticProvider(DataProvider):
         return df
 
 
+class SymbolMappedProvider(DataProvider):
+    """Presents the wrapped provider's data under the *execution venue's* tickers.
+
+    The hybrid signal-feed architecture: signals are computed on the highest-
+    quality feed available (e.g. ``binance_futures`` real-volume klines) while
+    orders route to the venue that must execute them (e.g. FTMO via MT5),
+    whose tickers differ (``BTCUSD`` vs ``BTCUSDT``).  The whole engine —
+    scanner, backtester, live trader, broker — speaks the venue ticker
+    everywhere; this adapter alone translates a fetch of ``BTCUSD`` into a
+    fetch of ``BTCUSDT`` on the wrapped feed.  Configured by
+    ``scan.symbol_map`` (``{venue_symbol: feed_symbol}``); an unmapped symbol
+    passes through unchanged, and an empty map is the identity.
+    """
+
+    def __init__(self, provider: DataProvider, mapping: dict | None):
+        self.provider = provider
+        self.mapping = dict(mapping or {})
+        self.calendar = getattr(provider, "calendar", "24/7")
+        market = getattr(provider, "market", "")
+        if market:
+            # Preserve the cache namespace when CachedProvider wraps us.
+            self.market = market
+
+    @property
+    def clock_offset_s(self) -> float:
+        """The wrapped provider's bar-stamping clock offset (see DataProvider)."""
+        return getattr(self.provider, "clock_offset_s", 0.0)
+
+    def fetch_ohlcv(
+        self,
+        symbol: str,
+        timeframe: str,
+        limit: int,
+        start: Optional[pd.Timestamp] = None,
+        end: Optional[pd.Timestamp] = None,
+    ) -> pd.DataFrame:
+        feed_symbol = self.mapping.get(symbol, symbol)
+        return self.provider.fetch_ohlcv(
+            feed_symbol, timeframe, limit, start=start, end=end
+        )
+
+    def warmup(self, symbols: list, timeframe: str, bars: int) -> dict:
+        """Delegate a history pre-warm (mt5-style), translating both ways so
+        per-symbol readiness comes back keyed by the venue ticker."""
+        inner = getattr(self.provider, "warmup", None)
+        if inner is None:
+            return {}
+        feed_syms = [self.mapping.get(s, s) for s in symbols]
+        reverse = {self.mapping.get(s, s): s for s in symbols}
+        report = inner(feed_syms, timeframe, bars) or {}
+        return {reverse.get(k, k): v for k, v in report.items()}
+
+
 class CachedProvider(DataProvider):
     """Wraps another provider and caches data locally."""
 
@@ -332,6 +385,7 @@ __all__ = [
     "DataError",
     "DataProvider",
     "MT5Provider",
+    "SymbolMappedProvider",
     "SyntheticProvider",
     "YahooProvider",
 ]

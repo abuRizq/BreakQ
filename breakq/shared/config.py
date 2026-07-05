@@ -302,6 +302,12 @@ class LiveConfig:
 class ScanConfig:
     provider: str = "binance"
     symbols: list = field(default_factory=lambda: list(DEFAULT_SYMBOLS))
+    # Hybrid signal-feed: present the provider's data under the EXECUTION
+    # venue's tickers ({venue_symbol: feed_symbol}, e.g. BTCUSD: BTCUSDT to
+    # signal on binance klines while orders route to FTMO/MT5).  `symbols`
+    # then lists venue tickers; an unmapped symbol passes through unchanged.
+    # Empty (the default) = identity, byte-for-byte legacy.
+    symbol_map: dict = field(default_factory=dict)
     timeframe: str = "4h"
     lookback_bars: int = 420            # bars fetched per scan (>=210 for trend filter)
     poll_seconds: int = 300             # legacy fixed-poll interval; only used when align_to_bar is off (or --poll is passed)

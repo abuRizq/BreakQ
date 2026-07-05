@@ -32,6 +32,7 @@ from breakq.infrastructure.data import (
     CachedProvider,
     DataError,
     MT5Provider,
+    SymbolMappedProvider,
     SyntheticProvider,
     YahooProvider,
 )
@@ -112,22 +113,28 @@ def _attach_session_logfile(cfg: EngineConfig, mode: str) -> str | None:
 
 def make_provider(name: str, cfg: EngineConfig):
     if name == "binance":
-        return BinanceProvider()
-    if name in ("binance_futures", "binance-futures"):
-        return BinanceFuturesProvider()
-    if name == "yahoo":
-        return YahooProvider()
-    if name in ("mt5", "metatrader5", "ftmo"):
-        return MT5Provider(
+        provider = BinanceProvider()
+    elif name in ("binance_futures", "binance-futures"):
+        provider = BinanceFuturesProvider()
+    elif name == "yahoo":
+        provider = YahooProvider()
+    elif name in ("mt5", "metatrader5", "ftmo"):
+        provider = MT5Provider(
             sync_attempts=cfg.scan.history_sync_attempts,
             sync_backoff_s=cfg.scan.history_sync_backoff_s,
         )
-    if name == "synthetic":
-        return SyntheticProvider()
-    raise SystemExit(
-        f"unknown provider {name!r} "
-        "(choose binance | binance_futures | mt5 | yahoo | synthetic)"
-    )
+    elif name == "synthetic":
+        provider = SyntheticProvider()
+    else:
+        raise SystemExit(
+            f"unknown provider {name!r} "
+            "(choose binance | binance_futures | mt5 | yahoo | synthetic)"
+        )
+    if cfg.scan.symbol_map:
+        # Hybrid signal-feed: the engine speaks the execution venue's tickers
+        # while this feed serves the mapped signal symbols (see ScanConfig).
+        provider = SymbolMappedProvider(provider, cfg.scan.symbol_map)
+    return provider
 
 
 def build_strategies(cfg: EngineConfig) -> list:
