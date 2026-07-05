@@ -261,7 +261,26 @@ class SyntheticProvider(DataProvider):
         return df
 
 
-class SymbolMappedProvider(DataProvider):
+class _WrappingProvider(DataProvider):
+    """Shared delegation surface for providers that decorate another provider.
+
+    Forwards the ``DataProvider`` attributes every wrapper must preserve —
+    ``calendar``, the ``market`` cache namespace, and the ``clock_offset_s``
+    bar-clock offset — so concrete wrappers add only their own behavior.
+    """
+
+    def __init__(self, provider: DataProvider):
+        self.provider = provider
+        self.calendar = getattr(provider, "calendar", "24/7")
+        self.market = getattr(provider, "market", "")
+
+    @property
+    def clock_offset_s(self) -> float:
+        """The wrapped provider's bar-stamping clock offset (see DataProvider)."""
+        return getattr(self.provider, "clock_offset_s", 0.0)
+
+
+class SymbolMappedProvider(_WrappingProvider):
     """Presents the wrapped provider's data under the *execution venue's* tickers.
 
     The hybrid signal-feed architecture: signals are computed on the highest-
@@ -276,18 +295,8 @@ class SymbolMappedProvider(DataProvider):
     """
 
     def __init__(self, provider: DataProvider, mapping: dict | None):
-        self.provider = provider
+        super().__init__(provider)
         self.mapping = dict(mapping or {})
-        self.calendar = getattr(provider, "calendar", "24/7")
-        market = getattr(provider, "market", "")
-        if market:
-            # Preserve the cache namespace when CachedProvider wraps us.
-            self.market = market
-
-    @property
-    def clock_offset_s(self) -> float:
-        """The wrapped provider's bar-stamping clock offset (see DataProvider)."""
-        return getattr(self.provider, "clock_offset_s", 0.0)
 
     def fetch_ohlcv(
         self,
@@ -302,36 +311,38 @@ class SymbolMappedProvider(DataProvider):
             feed_symbol, timeframe, limit, start=start, end=end
         )
 
-    def warmup(self, symbols: list, timeframe: str, bars: int) -> dict:
-        """Delegate a history pre-warm (mt5-style), translating both ways so
-        per-symbol readiness comes back keyed by the venue ticker."""
-        inner = getattr(self.provider, "warmup", None)
-        if inner is None:
-            return {}
-        feed_syms = [self.mapping.get(s, s) for s in symbols]
-        reverse = {self.mapping.get(s, s): s for s in symbols}
-        report = inner(feed_syms, timeframe, bars) or {}
-        return {reverse.get(k, k): v for k, v in report.items()}
+    def __getattr__(self, name: str):
+        # Expose only capabilities the wrapped provider actually has, so
+        # callers' capability probes (e.g. the live preflight checking for an
+        # mt5-style ``warmup``) stay honest through the wrap.  ``warmup`` is
+        # served with symbol translation both ways (per-symbol readiness comes
+        # back keyed by the venue ticker); everything else delegates as-is.
+        if name == "provider":
+            raise AttributeError(name)  # guard __init__/copy edge cases
+        inner = getattr(self.provider, name)
+        if name != "warmup":
+            return inner
+
+        def warmup(symbols: list, timeframe: str, bars: int) -> dict:
+            feed_syms = [self.mapping.get(s, s) for s in symbols]
+            reverse = dict(zip(feed_syms, symbols))
+            report = inner(feed_syms, timeframe, bars) or {}
+            return {reverse.get(k, k): v for k, v in report.items()}
+
+        return warmup
 
 
-class CachedProvider(DataProvider):
+class CachedProvider(_WrappingProvider):
     """Wraps another provider and caches data locally."""
 
     def __init__(self, provider: DataProvider, cache_dir: str):
-        self.provider = provider
+        super().__init__(provider)
         self.cache_dir = cache_dir
-        self.calendar = getattr(provider, "calendar", "24/7")
         # Namespace the cache by market so futures (fapi) klines never collide
         # with cached spot (api/v3) klines under the same symbol/timeframe key.
         # Spot keeps the bare key so pre-existing caches stay valid.
-        market = getattr(provider, "market", "")
-        self.market = market
+        market = self.market
         self._market_tag = f"_{market}" if market and market != "spot" else ""
-
-    @property
-    def clock_offset_s(self) -> float:
-        """The wrapped provider's bar-stamping clock offset (see DataProvider)."""
-        return getattr(self.provider, "clock_offset_s", 0.0)
 
     def fetch_ohlcv(
         self,

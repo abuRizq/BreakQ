@@ -133,6 +133,9 @@ def make_provider(name: str, cfg: EngineConfig):
     if cfg.scan.symbol_map:
         # Hybrid signal-feed: the engine speaks the execution venue's tickers
         # while this feed serves the mapped signal symbols (see ScanConfig).
+        # Call sites wrap CachedProvider OUTSIDE this, so cache files are keyed
+        # by the venue ticker — feed-keyed caches are re-fetched once per venue
+        # name (bounded, one-time) in exchange for a single wrap point here.
         provider = SymbolMappedProvider(provider, cfg.scan.symbol_map)
     return provider
 

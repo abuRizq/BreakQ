@@ -70,16 +70,15 @@ def test_warmup_translates_both_ways():
     assert set(report) == {"BTCUSD", "ETHUSD"}
 
 
-def test_warmup_absent_on_inner_returns_empty():
-    inner = _StubProvider()
-    del _StubProvider.warmup
-    try:
-        p = SymbolMappedProvider(inner, {"BTCUSD": "BTCUSDT"})
-        assert p.warmup(["BTCUSD"], "4h", 420) == {}
-    finally:
-        _StubProvider.warmup = lambda self, symbols, timeframe, bars: {
-            s: {"bars": bars} for s in symbols
-        }
+def test_warmup_absent_on_inner_is_absent_on_wrapper():
+    class _NoWarmupProvider:
+        calendar = "24/7"
+        market = "futures"
+
+    p = SymbolMappedProvider(_NoWarmupProvider(), {"BTCUSD": "BTCUSDT"})
+    # The live preflight probes `getattr(provider, "warmup", None)` to decide
+    # whether the feed supports pre-warming — the wrapper must not fake it.
+    assert getattr(p, "warmup", None) is None
 
 
 def test_make_provider_wraps_only_when_map_is_set():

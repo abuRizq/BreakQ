@@ -67,6 +67,13 @@
 #   * FTMO daily maintenance breaks can reject an order for a minute — the
 #     trader's retry/backoff handles it; the stale-signal gate refuses entries
 #     older than 0.75 bars, exactly like the backtest's next-open fill.
+#   * Day-anchor skew: with a binance signal feed the loss guard's UTC-day
+#     rollover sits 2-3h from FTMO's server day.  MEASURED IMMATERIAL on the
+#     full history: re-grouping this run's equity by UTC+0 / UTC+2 / UTC+3
+#     days gives the identical worst day (-4.89%, 2021-03-10) and zero
+#     breach days at every anchor — the worst days are mid-day correlated
+#     bars, not boundary-straddlers.  (A venue-day clock for the guard is a
+#     noted future refinement.)
 #   * On a long-running funded account, harvest profits (FTMO payouts) so the
 #     account stays near its initial balance: both FTMO loss lines are STATIC
 #     dollar lines off the initial balance, and the guard's day-open/initial
