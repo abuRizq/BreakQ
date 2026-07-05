@@ -63,17 +63,26 @@
 #     basis between the two is bps-scale on the majors and is inside the 5 bps
 #     slippage model on average, but the thin-book minors (ADA/DOGE ~12-17 bps,
 #     AVA/DOT/NER ~29-35 bps half-spread) run wider — expect some per-trade
-#     slippage vs backtest on those names.
+#     slippage vs backtest on those names.  MEASURED LIVE 2026-07-05: venue mid
+#     vs feed 1m close within ±6 bps on ALL 11 symbols (ftmo_preflight §2c now
+#     checks this on every preflight and warns above 50 bps).
 #   * FTMO daily maintenance breaks can reject an order for a minute — the
 #     trader's retry/backoff handles it; the stale-signal gate refuses entries
 #     older than 0.75 bars, exactly like the backtest's next-open fill.
-#   * Day-anchor skew: with a binance signal feed the loss guard's UTC-day
-#     rollover sits 2-3h from FTMO's server day.  MEASURED IMMATERIAL on the
-#     full history: re-grouping this run's equity by UTC+0 / UTC+2 / UTC+3
-#     days gives the identical worst day (-4.89%, 2021-03-10) and zero
-#     breach days at every anchor — the worst days are mid-day correlated
-#     bars, not boundary-straddlers.  (A venue-day clock for the guard is a
-#     noted future refinement.)
+#   * Weekends: FTMO crypto CFDs trade weekends (venue history shows ~590-620
+#     of 624 possible weekend 4h bars/yr since 2022; only 2020-21 were 24/5).
+#     The backtest's pre-2022 weekend entries are 28 trades / ~0 net PnL —
+#     immaterial to the headline — and short maintenance gaps behave like the
+#     bullet above.
+#   * Day-anchor: FTMO resets its daily 5% line at SERVER midnight (UTC+2/+3),
+#     not UTC.  The LIVE loss guard anchors its day rollover on the venue's
+#     clock (Broker.clock_offset_s — the MT5 adapter estimates it from server-
+#     stamped ticks; measured +3h on FTMO-Demo), so the guard's day IS FTMO's
+#     day even though the signal feed stays UTC.  The BACKTEST's UTC-day
+#     grouping was MEASURED IMMATERIAL: re-grouping this run's equity by
+#     UTC+0 / UTC+2 / UTC+3 days gives the identical worst day (-4.89%,
+#     2021-03-10) and zero breach days at every anchor — the worst days are
+#     mid-day correlated bars, not boundary-straddlers.
 #   * On a long-running funded account, harvest profits (FTMO payouts) so the
 #     account stays near its initial balance: both FTMO loss lines are STATIC
 #     dollar lines off the initial balance, and the guard's day-open/initial

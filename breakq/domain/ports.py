@@ -113,6 +113,15 @@ class Broker:
     name: str = "broker"
     #: True for an adapter that moves REAL capital (gates the confirmation prompt).
     is_live: bool = False
+    #: Seconds the VENUE's day-anchor clock runs ahead of UTC, or None when the
+    #: adapter cannot tell.  A prop firm's daily loss line resets at the
+    #: *server's* midnight (FTMO: CE/CEST), which the hybrid signal-feed book
+    #: decouples from the data provider's bar clock (a binance feed stays UTC
+    #: while the venue day runs UTC+2/+3) — the live loss guard anchors its
+    #: daily rollover on THIS clock, falling back to the data provider's when
+    #: None.  Adapters that can estimate it (mt5) override; a genuinely-UTC
+    #: venue (binance) declares 0.0 explicitly.
+    clock_offset_s: float | None = None
 
     def server_time_ms(self) -> int:
         """Exchange server time in epoch milliseconds (for clock-skew checks)."""

@@ -36,7 +36,7 @@ from typing import Optional
 
 import pandas as pd
 
-from breakq.shared.timeframes import tf_seconds
+from breakq.shared.timeframes import snap_clock_offset, tf_seconds
 
 from .base import DataError, DataProvider
 
@@ -66,13 +66,6 @@ class MT5Provider(DataProvider):
         "4h": "TIMEFRAME_H4", "6h": "TIMEFRAME_H6", "8h": "TIMEFRAME_H8",
         "12h": "TIMEFRAME_H12", "1d": "TIMEFRAME_D1", "1w": "TIMEFRAME_W1",
     }
-
-    # Broker server timezones sit on half-hour multiples; an offset estimate is
-    # only trusted when the raw tick-vs-local delta is this close to one (a
-    # stale tick from a quiet/closed market misses the grid and is rejected).
-    _OFFSET_STEP_S = 1800.0
-    _OFFSET_TOL_S = 180.0
-    _OFFSET_MAX_S = 26 * 3600.0
 
     def __init__(self, mt5=None, *, initialize: bool = True,
                  sync_attempts: int = 8, sync_backoff_s: float = 0.75):
@@ -195,11 +188,11 @@ class MT5Provider(DataProvider):
 
         MT5 stamps bars (and ticks) in the *server's* wall clock rendered as
         epoch seconds, so ``last_tick.time - local_utc_now`` approximates the
-        server offset, biased slightly low by the age of the last tick.  The
-        estimate is only adopted when it lands near a half-hour multiple (real
-        server timezones do) within a small tolerance — a stale tick from a
+        server offset, biased slightly low by the age of the last tick.
+        ``snap_clock_offset`` adopts the estimate only when it lands near a
+        half-hour multiple (real server timezones do) — a stale tick from a
         quiet or closed market misses that grid and is ignored, keeping the
-        previous estimate.  Requires a reasonably NTP-synced local clock."""
+        previous estimate."""
         tick_fn = getattr(self._mt5, "symbol_info_tick", None)
         if not callable(tick_fn):
             return
@@ -210,9 +203,8 @@ class MT5Provider(DataProvider):
         t = float(getattr(tick, "time", 0) or 0) if tick is not None else 0.0
         if t <= 0:
             return
-        raw = t - time.time()
-        rounded = round(raw / self._OFFSET_STEP_S) * self._OFFSET_STEP_S
-        if abs(rounded) <= self._OFFSET_MAX_S and abs(raw - rounded) <= self._OFFSET_TOL_S:
+        rounded = snap_clock_offset(t - time.time())
+        if rounded is not None:
             if rounded != self.clock_offset_s:
                 log.info("MT5 server clock offset estimated at %+.0f min vs UTC",
                          rounded / 60.0)

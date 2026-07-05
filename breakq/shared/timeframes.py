@@ -85,6 +85,24 @@ def next_bar_close(ts: datetime, timeframe: str) -> datetime:
     return floor_bar_open(ts, timeframe) + timedelta(seconds=tf_seconds(timeframe))
 
 
+def snap_clock_offset(raw_s: float, *, step_s: float = 1800.0,
+                      tol_s: float = 180.0,
+                      max_s: float = 26 * 3600.0) -> float | None:
+    """Snap a raw server-clock-vs-UTC delta onto the timezone grid, or None.
+
+    Real venue/server timezones sit on half-hour multiples, so an offset
+    estimate (freshest tick/bar time minus local UTC time) is trusted only
+    when it lands within *tol_s* of one and inside *max_s*.  Anything else —
+    a stale tick from a quiet or closed market, an unsynced local clock —
+    returns None so the caller keeps its previous estimate.  Requires a
+    reasonably NTP-synced local clock.
+    """
+    rounded = round(raw_s / step_s) * step_s
+    if abs(rounded) <= max_s and abs(raw_s - rounded) <= tol_s:
+        return rounded
+    return None
+
+
 def bars_per_year(timeframe: str, calendar: str = "crypto") -> float:
     """Number of bars per year for annualization.
 

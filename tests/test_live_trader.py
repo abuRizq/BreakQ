@@ -6,7 +6,7 @@ protective bracket; a stop firing is detected and finalized with OCO cleanup;
 the kill switch and loss guard flatten the book; a naked position is re-armed;
 and the pre-trade risk gate blocks an over-exposed entry.
 """
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 import pandas as pd
 import pytest
@@ -297,3 +297,29 @@ def test_stale_gate_can_be_disabled():
                         store=None, dry_run=True, clock=lambda: late)
     trader.step()
     assert broker.account_snapshot().live_positions()
+
+
+def test_guard_day_anchors_on_the_venue_clock_not_the_feed_clock():
+    """The hybrid signal-feed book scans binance (UTC) bars but FTMO resets its
+    daily loss line at SERVER midnight (UTC+2/+3): the loss guard's day must
+    roll on the broker's clock, while staleness/bar math stays on the feed's.
+    22:30 UTC on a UTC+2 venue is already 00:30 of the NEXT venue day."""
+    broker = _broker()
+    broker.clock_offset_s = 7200.0   # a UTC+2 venue (the port default is None)
+    at = datetime(2024, 1, 1, 22, 30, tzinfo=timezone.utc)
+    trader = LiveTrader(_StubScanner([([], {})]), broker, _cfg(),
+                        store=None, dry_run=True, clock=lambda: at)
+    assert trader._venue_now() == datetime(2024, 1, 2, 0, 30, tzinfo=timezone.utc)
+    assert trader._provider_now() == at    # the feed clock is untouched
+
+
+def test_guard_falls_back_to_the_provider_clock_without_a_venue_estimate():
+    """A broker with no venue-clock opinion (FakeBroker in dry-run, or MT5
+    before its first good tick) defers to the provider clock, keeping every
+    single-venue book byte-for-byte unchanged."""
+    broker = _broker()
+    assert broker.clock_offset_s is None   # the Broker port default
+    trader = _trader(broker, _cfg(), [([], {})])
+    trader.scanner.provider = type("_P", (), {"clock_offset_s": 3600.0})()
+    assert trader._venue_now() == trader._provider_now()
+    assert trader._venue_now() == _NOW + timedelta(hours=1)

@@ -741,3 +741,29 @@ def test_mt5_provider_estimates_server_clock_offset():
         ask=1.0, bid=1.0, time=_time.time() + 48 * 3600.0)
     p._update_clock_offset("BTCUSD")
     assert p.clock_offset_s == 2 * 3600.0          # unchanged
+
+
+def test_mt5_broker_estimates_the_venue_day_clock():
+    """The BROKER exposes the same server-clock estimate as the provider (the
+    Broker port's ``clock_offset_s``): the live loss guard anchors its daily
+    rollover on the VENUE's day — FTMO resets the 5% line at server midnight —
+    which the hybrid signal-feed book decouples from the (binance/UTC) data
+    provider's clock.  None until the first grid-snapped tick, so a broker
+    without a good estimate defers to the provider clock."""
+    import time as _time
+
+    fake = FakeMT5()
+    b = _broker(fake)
+    b.exchange_filters("BTCUSD")     # populate _meta (the tick source)
+    # the fixture's fixed-epoch tick is ancient (off the 26h grid): no opinion
+    assert b.clock_offset_s is None
+
+    # a fresh tick from a UTC+2 server (3s of tick latency)
+    fake.symbol_info_tick = lambda sym: SimpleNamespace(
+        ask=1.0, bid=1.0, time=_time.time() + 2 * 3600.0 - 3.0)
+    assert b.clock_offset_s == 2 * 3600.0
+
+    # a stale tick (quiet/closed market) keeps the last good estimate
+    fake.symbol_info_tick = lambda sym: SimpleNamespace(
+        ask=1.0, bid=1.0, time=_time.time() + 2 * 3600.0 - 700.0)
+    assert b.clock_offset_s == 2 * 3600.0

@@ -14,6 +14,11 @@ risk on an FTMO account:
   * every configured symbol is tradeable, and its profit currency is the account
     currency (else fixed-fractional risk sizing is off by an FX rate) — with its
     contract size, lot step and one risk-sized example order printed for sanity;
+  * the CONFIGURED signal feed has enough bar history to fire from the first
+    candle — the MT5 terminal's lazily-synced history for an mt5 feed, or the
+    external feed (e.g. binance_futures through scan.symbol_map) for a hybrid
+    signal-feed book, which also gets a live feed-vs-venue price-basis check
+    (feed-anchored stops/sizing must sit tight to the venue's prices);
   * the FTMO loss guard (risk.daily_brake) triggers sit safely inside the
     5%-daily / 10%-total lines, in account-currency terms.
 
@@ -31,8 +36,10 @@ import sys
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from breakq.infrastructure.config_loader import load_config            # noqa: E402
+from breakq.infrastructure.data import SymbolMappedProvider            # noqa: E402
 from breakq.infrastructure.data.base import DataError                  # noqa: E402
 from breakq.infrastructure.data.mt5 import MT5Provider                 # noqa: E402
+from breakq.interface.cli import make_provider                         # noqa: E402
 from breakq.domain.execution.orders import BrokerError                 # noqa: E402
 from breakq.domain.risk.sizing import position_size                    # noqa: E402
 
@@ -89,18 +96,33 @@ def main() -> int:
             failures.append(f"symbol {sym}: {exc}")
             print(f"[FAIL] {sym}: {exc}")
 
-    # ── market-data history warm-up (fire-from-first-candle readiness) ──────────
-    _h("2b. Market-data history warm-up (ready to fire from the first candle?)")
+    # ── signal-feed history warm-up (fire-from-first-candle readiness) ──────────
+    _h("2b. Signal-feed history warm-up (ready to fire from the first candle?)")
     want = cfg.scan.lookback_bars
     print(f"  target window: {want} bars on {cfg.scan.timeframe} "
           f"(need >= {TREND_FILTER_BARS} for the EMA-200 trend filter)")
-    # Reuse the broker's already-initialised terminal handle so this triggers the
-    # SAME lazy-history back-fill the live scanner relies on (and warms the cache).
-    provider = MT5Provider(
-        mt5=broker._mt5,  # noqa: SLF001 - operator diagnostic; share the terminal
-        sync_attempts=cfg.scan.history_sync_attempts,
-        sync_backoff_s=cfg.scan.history_sync_backoff_s,
-    )
+    hybrid = bool(cfg.scan.symbol_map)
+    if cfg.scan.provider in ("mt5", "metatrader5", "ftmo"):
+        # Reuse the broker's already-initialised terminal handle so this triggers
+        # the SAME lazy-history back-fill the live scanner relies on (and warms
+        # the cache).
+        provider = MT5Provider(
+            mt5=broker._mt5,  # noqa: SLF001 - operator diagnostic; share the terminal
+            sync_attempts=cfg.scan.history_sync_attempts,
+            sync_backoff_s=cfg.scan.history_sync_backoff_s,
+        )
+        if hybrid:
+            provider = SymbolMappedProvider(provider, cfg.scan.symbol_map)
+    else:
+        # Hybrid signal-feed book: signals come from cfg.scan.provider (e.g.
+        # binance_futures), NOT the MT5 terminal — so readiness means THAT feed
+        # is reachable and deep enough, through the symbol map, exactly as
+        # `breakq live` will fetch it (a runtime internet dependency the old
+        # MT5-only check never exercised).
+        print(f"  hybrid signal feed: provider={cfg.scan.provider}" +
+              (f", scan.symbol_map translates {len(cfg.scan.symbol_map)} "
+               "venue ticker(s) to feed symbols" if hybrid else ""))
+        provider = make_provider(cfg.scan.provider, cfg)
     for sym in cfg.scan.symbols:
         try:
             df = provider.fetch_ohlcv(sym, cfg.scan.timeframe, limit=want)
@@ -119,6 +141,38 @@ def main() -> int:
             print(f"[warn] {sym}: only {n}/{want} bars ({span}) — COLD, below the "
                   f"{TREND_FILTER_BARS}-bar trend-filter floor; open its "
                   f"{cfg.scan.timeframe} chart in MT5 and scroll back to force a sync")
+
+    # ── feed-vs-venue price basis (hybrid signal-feed sanity) ───────────────────
+    if hybrid:
+        _h("2c. Feed-vs-venue price basis (hybrid sanity check)")
+        print("  signal levels — stop, targets, sizing — are computed on the FEED's "
+              "prices\n  and executed at the VENUE's; the basis must stay tiny next "
+              "to an ATR-scale\n  stop distance (warn above 50 bps).")
+        for sym in cfg.scan.symbols:
+            try:
+                tick = broker._mt5.symbol_info_tick(sym)  # noqa: SLF001
+                bid = float(getattr(tick, "bid", 0.0) or 0.0) if tick else 0.0
+                ask = float(getattr(tick, "ask", 0.0) or 0.0) if tick else 0.0
+                mid = (bid + ask) / 2.0
+                if mid <= 0:
+                    print(f"[warn] {sym}: no venue quote (market closed?) — skipped")
+                    continue
+                # The feed's freshest 1m close is <= ~1 min old, so drift noise is
+                # a few bps and a real venue/feed price divergence stands out.
+                feed_px = float(provider.fetch_ohlcv(sym, "1m", limit=3)
+                                ["close"].iloc[-1])
+                basis_bps = (mid / feed_px - 1.0) * 1e4
+                if abs(basis_bps) <= 50.0:
+                    print(f"[ok] {sym}: venue mid {mid:g} vs feed close {feed_px:g} "
+                          f"-> basis {basis_bps:+.1f} bps")
+                else:
+                    warnings.append(f"{sym}: feed-vs-venue basis {basis_bps:+.0f} bps "
+                                    "(> 50) — feed-anchored stops/sizing are skewed")
+                    print(f"[warn] {sym}: venue mid {mid:g} vs feed close {feed_px:g} "
+                          f"-> basis {basis_bps:+.1f} bps EXCEEDS 50 bps")
+            except Exception as exc:  # noqa: BLE001 - diagnostic only
+                warnings.append(f"{sym}: basis check failed ({exc})")
+                print(f"[warn] {sym}: basis check failed: {exc}")
 
     # ── the hard preflight gate (algo trading / account mode / netting) ─────────
     _h("3. Account safety gate")

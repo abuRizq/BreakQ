@@ -69,6 +69,8 @@ _STATUS_MAP = {
 
 class BinanceFuturesBroker(Broker):
     name = "binance_futures"
+    # Binance stamps everything in UTC — the venue's day IS the UTC day.
+    clock_offset_s: float | None = 0.0
 
     def __init__(self, api_key: str, api_secret: str, *, testnet: bool = True,
                  recv_window: int = 5000, session: requests.Session | None = None,

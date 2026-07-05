@@ -224,11 +224,25 @@ class LiveTrader:
 
     def _provider_now(self) -> datetime:
         """The wall clock shifted onto the data provider's bar-stamping clock —
-        the single monotonic time base for the loss guard's day rollover (full
-        and manage cycles must share one base or the daily anchor would reset
-        on every alternation; an MT5 server's day also approximates the prop
-        firm's own daily-reset day, while Binance stays plain UTC)."""
+        the time base for everything keyed to the FEED's bars (staleness, the
+        stale-signal entry gate, cycle scheduling)."""
         return self.clock() + timedelta(seconds=self._clock_offset())
+
+    def _venue_now(self) -> datetime:
+        """The wall clock shifted onto the VENUE's day-anchor clock — the loss
+        guard's single monotonic time base (full and manage cycles must share
+        one base or the daily anchor would reset on every alternation).  A
+        prop firm's daily loss line resets at the *server's* midnight, which
+        the hybrid signal-feed book decouples from the provider clock (binance
+        bars stay UTC while the FTMO day runs UTC+2/+3), so the guard follows
+        the broker's clock when the adapter can estimate one and falls back to
+        the provider's — which keeps every single-venue book byte-for-byte
+        (mt5 broker and mt5 provider estimate the same offset; binance venues
+        are UTC on both sides)."""
+        offset = getattr(self.broker, "clock_offset_s", None)
+        if offset is None:
+            return self._provider_now()
+        return self.clock() + timedelta(seconds=float(offset))
 
     # ── one cycle ─────────────────────────────────────────────────────────────
     def _check_kill_switch(self) -> bool:
@@ -249,7 +263,7 @@ class LiveTrader:
     def _check_guard(self, snap):
         """Evaluate the loss lines on the broker's REAL equity; flatten + halt
         on a breach.  Returns the (possibly refreshed) snapshot."""
-        decision = self.guard.evaluate(self._provider_now(), snap.equity)
+        decision = self.guard.evaluate(self._venue_now(), snap.equity)
         if decision.flatten:
             if self.analyst is not None:
                 self._say(self.analyst.guard_trip(self.guard, snap.equity,

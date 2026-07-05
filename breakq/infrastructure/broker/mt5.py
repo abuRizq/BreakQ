@@ -48,6 +48,7 @@ from datetime import datetime, timezone
 from decimal import Decimal
 
 from breakq.domain.ports import Broker
+from breakq.shared.timeframes import snap_clock_offset
 from breakq.domain.execution.orders import (
     AccountSnapshot, AuthError, BrokerError, BrokerPosition, OrderRejected,
     OrderReport, OrderRequest, OrderRole, OrderSide, OrderStatus, OrderType,
@@ -134,6 +135,9 @@ class MT5Broker(Broker):
         # symbol -> dict(contract_size, volume_step, volume_min, volume_max,
         #                tick_size, digits, filling, profit_ccy, filters)
         self._meta: dict[str, dict] = {}
+        # Last good server-clock offset estimate (see clock_offset_s); None
+        # until the first tick lands on the timezone grid.
+        self._clock_offset_s: float | None = None
         # best-effort idempotency: client_order_id -> last OrderReport this session.
         # Bounded (LRU-evicted) — it only needs to cover in-flight retries, not the
         # whole session history, so it stays flat on a weeks-long live process.
@@ -203,6 +207,35 @@ class MT5Broker(Broker):
             if tick is not None and getattr(tick, "time", 0):
                 return int(tick.time) * 1000
         return int(time.time() * 1000)
+
+    @property
+    def clock_offset_s(self) -> float | None:
+        """The venue's day-anchor clock offset vs UTC (see the Broker port).
+
+        MT5 stamps ticks in the *server's* wall clock rendered as epoch
+        seconds, so the freshest tick minus local UTC time approximates the
+        server offset — the clock FTMO's daily loss line resets on.  Estimated
+        the same grid-snapped way as ``MT5Provider.clock_offset_s`` (only a
+        delta near a half-hour multiple is trusted; a stale tick from a quiet
+        market is ignored), re-read on every access so a DST shift is picked
+        up within one guard sweep, and None until the first good estimate so
+        the caller falls back to the data provider's clock."""
+        for sym in self._meta:
+            try:
+                tick = self._mt5.symbol_info_tick(sym)
+            except Exception:  # noqa: BLE001 - estimation must never break a sweep
+                break
+            t = float(getattr(tick, "time", 0) or 0) if tick is not None else 0.0
+            if t <= 0:
+                continue
+            rounded = snap_clock_offset(t - time.time())
+            if rounded is not None:
+                if rounded != self._clock_offset_s:
+                    log.info("MT5 venue clock offset estimated at %+.0f min vs UTC",
+                             rounded / 60.0)
+                self._clock_offset_s = rounded
+                break
+        return self._clock_offset_s
 
     def exchange_filters(self, symbol: str) -> SymbolFilters:
         meta = self._symbol_meta(symbol)
