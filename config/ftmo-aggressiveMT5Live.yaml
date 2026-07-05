@@ -22,18 +22,24 @@
 #   * The binance-tuned single 0.04 halt BREACHED on venue history (worst day
 #     -5.37%): a correlated stop-out cluster, then same-day re-entries stopped
 #     into a second cluster.  The two-stage guard below (entry cutoff -2% +
-#     hard halt -3%) breaks that anatomy: worst venue day -4.77%, ZERO days
-#     <= -5% over the full history, worst-start stresses held + recovered.
+#     hard halt -3%) breaks that anatomy: with the certified exit structure at
+#     r=0.0086, worst venue day -4.60%, ZERO days <= -5% over the full
+#     2017-2026 history and both worst-start stresses (held + recovered).
 #   * The daily line is still STATISTICAL, not the conservative book's hard
 #     guarantee: a single 4h bar worse than history's worst (a correlated
 #     cluster of majors gapping their stops) would breach 5%, and no guard can
 #     pre-empt a single bar.
-#   * RETURN REALITY ON THIS VENUE: the FTMO CFD feed (tick volume, 24/5 gaps,
-#     11 symbols, shallow SOL/FET history) holds Sharpe ~1.0-1.1 => CAGR ~15%
-#     at this FTMO-compliant sizing — far below the binance-feed 61% the
-#     ftmo-aggressive.yaml basis validates.  60% CAGR is NOT reachable on this
-#     feed by configuration (measured 2026-07-04: MR overlay, universe
-#     expansion and vol_z recalibration all rejected on venue data).
+#   * RETURN REALITY ON THIS VENUE (all numbers SWAP-HONEST, i.e. charging the
+#     firm's -30%/yr both-sides CFD swap): the certified compliant maximum is
+#     CAGR ~16.4% (Sharpe 0.89, PF 1.49, 361 trades over 2017-2026) — far
+#     below the binance-feed 61% the ftmo-aggressive.yaml basis validates.
+#     60% CAGR is NOT reachable on this feed: the venue Sharpe wall ~0.8-1.2
+#     held across ~40 measurements over 2026-07-04/05 (gate/sizing sweeps, MR
+#     overlay + venue-native MR re-tune, universe expansion, vol_z recal,
+#     2h/1h frequency scaling, weekend-gap alpha, AND every other FTMO asset
+#     class — FX/indices/metals/energy/ags all measured net-negative or flat
+#     for these mechanics).  The exit re-tune above is the one certified
+#     upgrade that survived the full validation stack.
 #   >>> If a HARD never-touch daily guarantee matters more than return, deploy the
 #   >>> CONSERVATIVE book instead: config/ftmo-live.yaml (provable no-breach
 #   >>> band).  Choose this file for the max-return FTMO-compliant book on a
@@ -74,14 +80,25 @@
 # ════════════════════════════════════════════════════════════════════════════
 
 risk:
-  # ── Exit structure (UNCHANGED from the validated breakout book) ──
-  stop_atr_mult: 2.0
-  target_r_multiples: [2.0, 3.5, 5.0]   # TP1 / (mid) / final — live bracket uses TP1 + final
+  # ── Exit structure: VENUE-CERTIFIED 2026-07-05 (tight stop + full let-run) ──
+  # Re-tuned ON THE FTMO FEED and certified by the full Robustness Framework
+  # (QSIM IMMUNE 0.934 + WFO-CV ROBUST 80/100 over 2017-2026 + MOFP WARN ->
+  # CONDITIONAL/deployable, runs/20260705T073014Z).  The binance-tuned
+  # structure (stop 2.0 / targets 2,3.5,5 / TP1 bank half) gave back edge on
+  # this venue two ways: TP1-banking cut the winners the -30%/yr swap needs to
+  # pay for, and the wide stop paid more per loser.  Tight initial risk +
+  # far targets doubles avg-R (0.22 -> 0.37) and lifts honest CAGR 11.6% ->
+  # 16.4% (Sharpe 0.79 -> 0.89, PF 1.33 -> 1.49) at the SAME risk-line profile.
+  stop_atr_mult: 1.5
+  target_r_multiples: [3.0, 5.0, 8.0]   # far targets; the trail does the exit work
 
-  # ── Bet size: the AGGRESSIVE dial that yields CAGR ~61% (worst single bar < 5%) ──
-  # r=0.0115 is the practical ceiling: one notch richer (0.013) makes the worst
-  # single bar -5.2% which ALONE breaches the daily line and no guard can stop it.
-  risk_per_trade: 0.0115
+  # ── Bet size: r=0.0086 — the venue ceiling for THIS exit structure ──
+  # The tight stop packs more qty per unit of r, so correlated single-bar
+  # stop-outs bite harder: r=0.0115 (the old structure's dial) BREACHES the 5%
+  # daily line here (worst day -5.97%).  r=0.0086 holds worst day -4.60% with
+  # ZERO days <= -5% over the full 2017-2026 venue history and both
+  # worst-start stresses (LFI trough -6.07%, recovered).
+  risk_per_trade: 0.0086
   max_position_pct: 1.00
   max_open_positions: 6
   min_score: 55.0
@@ -89,10 +106,10 @@ risk:
 
   # ── Correlation-aware portfolio heat governor (TOTAL-risk master dial) ──
   # heat = 3.33 x r (the certified ratio) — the master concurrency/total-risk dial.
-  max_portfolio_heat: 0.0383
+  max_portfolio_heat: 0.0287
   corr_lookback: 30
   corr_floor: 0.0
-  heat_brake_loss: 0.0575        # 5 x r — rolling realized-loss entry pause (Layer 3)
+  heat_brake_loss: 0.043         # 5 x r — rolling realized-loss entry pause (Layer 3)
   heat_brake_lookback: 42
 
   # ── FTMO mechanical loss guard — ACTIVE daily enforcer + RESPONSIVE floor throttle ──
@@ -105,12 +122,13 @@ risk:
   #     entries for the rest of the UTC day (no flatten; the surviving book keeps
   #     its stops/targets).  Breaks the re-entry half of the breach anatomy.
   #   * daily_halt_loss 0.03 — HARD brake: at -3% intraday, flatten + halt the day.
-  # Measured on full venue history at r=0.0115: worst day -4.77%, ZERO days
-  # <= -5%; worst-start stresses (entering at the 2021-10-26 / 2025-12-01 peaks,
-  # $10k anchor) bottom -9.10% / -7.62% loss-from-initial and RECOVER — both FTMO
-  # lines held mechanically.  The responsive throttle de-risks size + heat
-  # progressively as loss-from-initial nears the floor (req 2); static_floor_loss
-  # 0.093 is the deep last-resort backstop (throttled => overshoot bounded < 10%).
+  # Measured on full venue history with the certified structure at r=0.0086:
+  # worst day -4.60%, ZERO days <= -5%; worst-start stresses (entering at the
+  # 2021-10-26 / 2025-12-01 peaks, $10k anchor) bottom -6.07% / 0.00%
+  # loss-from-initial and RECOVER — both FTMO lines held mechanically.  The
+  # responsive throttle de-risks size + heat progressively as loss-from-initial
+  # nears the floor (req 2); static_floor_loss 0.093 is the deep last-resort
+  # backstop (throttled => overshoot bounded < 10%).
   # IMPORTANT: initial_balance is the STATIC base both loss lines are measured
   # from — set it (and backtest.initial_equity) to your real FTMO account size.
   daily_brake:
@@ -133,9 +151,14 @@ risk:
 execution:
   slippage_bps: 5.0
   commission_bps: 4.0
-  tp1_fraction: 0.5             # scale half off at the first target (reduce-only pending limit on MT5)
+  # tp1 0.0 = FULL LET-RUN, part of the certified exit structure — and it is
+  # also LIVE-FAITHFUL: on FTMO's default HEDGING account the live layer
+  # already skips the partial TP1 scale-out (a pending limit would open a
+  # hedge leg), so the old tp1 0.5 backtest was simulating an exit the live
+  # book never took.  Backtest and live now share one structure.
+  tp1_fraction: 0.0
   breakeven_after_tp1: true
-  trail_atr_mult: 2.5           # chandelier trail tightens the position SL after TP1
+  trail_atr_mult: 3.0           # chandelier trail — the working exit for the let-run book
   exit_at_final_target: true
   # NOTE: the futures funding/liquidation model is a BACKTEST construct; it does
   # NOT affect the live MT5 path (MT5 fills via the firm's margin + swap, and the
@@ -157,6 +180,10 @@ execution:
     maintenance_margin_rate: 0.005
     funding_rate: 0.0
     funding_interval_hours: 8.0
+    # FTMO crypto CFDs swap at ~-30%/yr on BOTH sides (~8.3 bps/day held) —
+    # ~31% of this book's net PnL at its mean hold, so the backtest charges it
+    # (the headline numbers above are swap-honest).  MT5 sign convention.
+    swap_annual_pct: -30.0
 
 # ── LIVE EXECUTION CONTROL PLANE ────────────────────────────────────────────
 live:

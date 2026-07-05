@@ -149,7 +149,14 @@ def _apply_overrides(cfg: EngineConfig, args) -> None:
     if getattr(args, "provider", None):
         cfg.scan.provider = args.provider
     if getattr(args, "symbols", None):
-        cfg.scan.symbols = [s.strip().upper() for s in args.symbols.split(",") if s.strip()]
+        # Uppercase is a convenience for plain tickers (btcusdt -> BTCUSDT);
+        # venue-suffixed instruments (MT5's US100.cash / SUGAR.c) are
+        # case-sensitive, so any token with a separator passes verbatim.
+        cfg.scan.symbols = [
+            t if any(ch in t for ch in "._-") else t.upper()
+            for t in (s.strip() for s in args.symbols.split(","))
+            if t
+        ]
     if getattr(args, "timeframe", None):
         cfg.scan.timeframe = args.timeframe
     if getattr(args, "equity", None):
