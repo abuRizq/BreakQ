@@ -1,0 +1,226 @@
+# ════════════════════════════════════════════════════════════════════════════
+# portfolio-hybrid-live.yaml — the ZERO-INHERITANCE portfolio campaign's book.
+#
+# Every empirical value in this file traces to a fresh 2026-07-05/06 campaign
+# run (docs/portfolio-campaign/): the pre-registration (00), the FTMO rulebook
+# verification (02), the venue/feed censuses (01/03), the frozen cost model
+# (04), the 100-cell coarse screen (05), and the bounded tuning funnel
+# (runs/screen/tune-*.json, microval-*.json). No prior repo result was reused.
+#
+# ── THE BOOK ──
+# One certified leg: trend-continuation range-expansion breakout (Family A)
+# on the 12 most liquid FTMO crypto CFDs (measured spread ranking), signals
+# computed on binance USD-M klines (scan.symbol_map), orders executed on FTMO
+# via MetaTrader 5. Feed choice is measured, not assumed: window-matched
+# walk-forward gives the binance feed ~2x the venue feed's OOS Sharpe
+# (1.94 vs 0.95 at identical params/costs/window).
+#
+# Tuning verdicts (in-sample 2019-09 -> 2025-07-01; lockbox untouched):
+#   width 3.5 / vol_z 2.0: WFO INSTITUTIONAL_GRADE 94.8 (OOS Sharpe 1.94,
+#   WFE 1.32, 7/8 folds +) | QSIM IMMUNE 0.964 | MOFP HEALTHY B.
+#   The whole width-3.5 row (vol_z 1.0-2.0) is an INSTITUTIONAL-grade plateau.
+# Dead ends measured and documented: compression/tsmom/snapback/session-ORB
+# families (no advancing screen cell anywhere), every non-crypto class, 1h,
+# 1d (OOS collapse: WFE 0.05), 2h (WEAK even wall-clock-matched).
+#
+# ── FTMO COMPLIANCE (2-Step Swing rule set, verified from FTMO's site) ──
+# Daily 5% (equity vs the 00:00 CE(S)T day-open) and static 10% from initial.
+# The risk dial below is set at the measured knife-edge (user decision):
+# zero breach days over the full in-sample history at all four day anchors
+# (UTC+0/+1/+2/+3) INCLUDING worst-start stresses, with the two-stage
+# mechanical loss guard (soft entry cutoff + hard flatten) enforcing the line
+# intraday on the broker's real equity, and the responsive floor throttle
+# de-risking toward the static 10% line. See runs/screen/sizing-*.json.
+#
+# ── LIVE FIDELITY ──
+# FTMO's default accounts are HEDGING (measured on this terminal): the venue
+# cannot rest a partial reduce-only TP1. The LiveTrader now banks TP1 BY
+# PRICE (market-close tp1_fraction at the bar that touches T1 + breakeven
+# ratchet) — the simulator's exact structure; the only divergence is a taker
+# fill on the banked half (bounded by the ~4 bps measured spread).
+# Signals fire on binance bar closes (UTC); the guard's day rollover follows
+# the venue clock. Requires internet to fapi.binance.com at runtime — if the
+# feed is unreachable the cycle fails safe (retry/backoff; server-side stops
+# and the final TP keep protecting the book).
+#
+# ── SAFETY (three independent locks, off and safe by default) ──
+#   breakq live --config config/portfolio-hybrid-live.yaml           -> DRY-RUN
+#   breakq live --live --testnet --config ...                        -> FTMO DEMO
+#   breakq live --live --mainnet --confirm-live --config ...         -> REAL (needs
+#       live.confirm_live: true too). Run scripts/ftmo_preflight.py first.
+# ════════════════════════════════════════════════════════════════════════════
+
+risk:
+  # Exit structure — validated at the certified point (screen §8 translation):
+  # stop 2 ATR; TP1 banks 50% at 2R + breakeven; final target 4R; trail 2.5.
+  stop_atr_mult: 2.0
+  target_r_multiples: [2.0, 3.0, 4.0]
+
+  # The knife-edge dial (Phase-3 sizing frontier, runs/screen/sizing-*.json):
+  # the 10% static line through the worst-start stress is the binding wall —
+  # r 0.0052 holds it (stress LFI -9.79%, 0.21% buffer); r 0.0054 breaches.
+  # The daily 5% line is comfortable here: worst day -2.50%, zero breach days
+  # at all four anchors over the full in-sample history.
+  risk_per_trade: 0.0052
+  max_position_pct: 1.00
+  max_open_positions: 6
+  min_score: 0.0                 # the leg is certified ungated (screen §8)
+  allow_short: true
+
+  # Correlation-aware portfolio heat governor (3.33 x r).
+  max_portfolio_heat: 0.01732
+  corr_lookback: 30
+  corr_floor: 0.0
+  heat_brake_loss: 0.026         # 5 x r — rolling realized-loss entry pause
+  heat_brake_lookback: 42
+
+  # FTMO mechanical loss guard — two-stage daily enforcer + floor throttle.
+  daily_brake:
+    enabled: true
+    initial_balance: 10000.0     # match your FTMO account size (with backtest.initial_equity)
+    daily_halt_loss: 0.03        # HARD: flatten + halt the day at -3% intraday
+    daily_entry_halt_loss: 0.02  # SOFT: block NEW entries for the day at -2%
+    static_floor_loss: 0.093     # deep last-resort backstop inside the 10% line
+    throttle_enabled: true
+    throttle_start_loss: 0.03    # de-risk size + heat from -3% loss-from-initial
+    throttle_floor_loss: 0.09
+    throttle_min_scale: 0.10
+
+  # ── Cushion-based risk scaling (upside CPPI; measured 2026-07-06) ──────────
+  # FTMO's 2-Step Maximum Loss is a STATIC dollar floor off initial, so banked
+  # profit is real risk capacity — but the daily 5% line is ALSO fixed dollars,
+  # so the compliant dollar risk per trade is capped at ~1.8-2.0x the base dial
+  # FOREVER (above ~1.8x equity the multiplier decays to hold dollars flat).
+  # Measured (runs/screen/scaling-matrix.json, harvest-*.json):
+  #   * fresh-account regime (where a funded account lives): +2.1 to +3.8 CAGR
+  #     pts vs base from both worst-start peaks, fully compliant;
+  #   * the DEPLOYMENT recipe is scaling + auto_withdraw base_capital 12500
+  #     (harvest above +25%): total wealth $26,857 vs $18,359 for
+  #     harvest-to-initial (+46%) over the in-sample history — and it protects
+  #     the STATIC line (worst LFI -0.22% vs -8.69%(!) when harvesting to
+  #     initial strips the cushion) at the cost of a knife-edge daily line
+  #     (worst day -4.98% of initial; ceiling 12000 = the buffered sibling);
+  #   * enabling also DOLLAR-ANCHORS the daily brake (fractions of
+  #     min(day-open, initial)), which any no-harvest curve needs anyway.
+  # Inert until the account is +10% from initial; OFF here so the certified
+  # baseline ships exactly as validated — flip on at funded deployment
+  # together with auto_withdraw below.
+  equity_scaling:
+    enabled: false
+    ramp_start_gain: 0.10        # >= the measured worst-start LFI (-9.79%) rule-of-thumb band
+    ramp_full_gain: 0.20
+    max_scale: 1.8               # worst-day dollars stay inside the 5%-of-initial line
+
+  auto_withdraw:
+    enabled: false
+    base_capital: 12500.0        # the measured cushion-band harvest ceiling (+25%)
+
+execution:
+  slippage_bps: 4.0              # frozen cost model: crypto median half-spread + impact
+  commission_bps: 3.25           # FTMO crypto CFD commission, 0.0325%/side (verified)
+  tp1_fraction: 0.5
+  breakeven_after_tp1: true
+  trail_atr_mult: 2.5
+  exit_at_final_target: true
+  futures:
+    enabled: true
+    leverage: 2.0                # FTMO crypto CFD margin (frozen cost model)
+    maintenance_margin_rate: 0.005
+    funding_rate: 0.0            # CFDs charge swap, not perp funding
+    funding_interval_hours: 8.0
+    swap_annual_pct: -30.0       # measured on the venue: -30%/yr BOTH sides
+
+live:
+  enabled: true
+  broker: mt5
+  dry_run: false                 # master switch (CLI --live still required)
+  testnet: true                  # true => DEMO; false => funded/challenge
+  confirm_live: false
+  mt5_login: 0                   # 0 => attach to the logged-in terminal
+  mt5_server: "FTMO-Demo"
+  mt5_terminal_path: ""
+  broker_api_secret_env: BREAKQ_MT5_PASSWORD
+  mt5_magic: 990907              # distinct book id on the account
+  mt5_deviation_points: 20
+  quote_asset: USD
+  leverage: 2
+  dry_run_equity: 10000.0
+  poll_seconds: 0
+  manage_poll_seconds: 60        # intraday loss-line sweeps on real equity
+  max_signal_age_bars: 0.75
+  reconcile_on_start: true
+  trail_enabled: true
+  protect_orphans: true
+  max_open_positions: 0
+  max_position_notional: 0.0
+  max_gross_exposure: 2.0
+  min_free_margin_frac: 0.05
+  max_consecutive_errors: 5
+  kill_switch_file: ""
+
+scan:
+  # Hybrid signal feed: binance USD-M klines under the FTMO tickers.
+  # Universe + map = the frozen cost model's measured-liquidity ranking (04).
+  provider: binance_futures
+  symbols: [BTCUSD, BNBUSD, AAVUSD, LNKUSD, ETHUSD, SOLUSD, UNIUSD, ICPUSD, XLMUSD, DASHUSD, FETUSD, IMXUSD]
+  symbol_map:
+    BTCUSD: BTCUSDT
+    BNBUSD: BNBUSDT
+    AAVUSD: AAVEUSDT
+    LNKUSD: LINKUSDT
+    ETHUSD: ETHUSDT
+    SOLUSD: SOLUSDT
+    UNIUSD: UNIUSDT
+    ICPUSD: ICPUSDT
+    XLMUSD: XLMUSDT
+    DASHUSD: DASHUSDT
+    FETUSD: FETUSDT
+    IMXUSD: IMXUSDT
+  timeframe: 4h
+  lookback_bars: 420
+  poll_seconds: 300
+  cooldown_bars: 12
+  align_to_bar: true
+  bar_close_grace_s: 10.0
+  bar_sync_retries: 5
+  bar_sync_backoff_s: 3.0
+
+backtest:
+  initial_equity: 10000.0
+  bars: 21000
+  warmup_bars: 210
+
+paths:
+  db_path: data/breakq.db
+  runs_dir: runs
+  sessions_dir: sessions
+  jsonl_path: sessions/signals.jsonl
+  cache_dir: .cache
+
+alerts:
+  console: true
+  jsonl: true
+  webhook_url: ""
+
+ledger:
+  enabled: true
+  path_template: "sessions/{mode}/ledger_{date}.jsonl"
+  buffer_size: 50
+  include_vetoed: true
+  compress_on_close: false
+
+fundamentals:
+  enabled: false
+
+# ── Strategy: the certified Family-A leg (tight-base breakout) ──
+strategies:
+  breakout:
+    enabled: true
+    lookback: 20
+    vol_z_min: 1.5               # the shipped dial: the max-frequency plateau
+                                 # point holding EVERY assembled-book floor
+                                 # (~93 trades/yr; 2.0 = the quality dial at
+                                 # ~81/yr, 1.0 fails PF/Sortino floors)
+    adx_min: 18
+    use_trend_filter: true
+    max_width_atr: 3.5

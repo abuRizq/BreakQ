@@ -366,14 +366,20 @@ class MarketAnalyst:
                 f"{_num(guard.base)}; permanent stop at "
                 f"−{_pct(cfg.static_floor_loss)} ⇒ headroom {_pct(headroom)}"
                 + (" | PERMANENTLY STOPPED" if guard.stopped else ""))
-        scale = guard.throttle_scale(equity)
-        if guard.throttle_on:
-            lines.append(
-                f"  throttle: size multiplier {scale:.2f} "
-                + ("(full size — above the de-risking band)" if scale >= 0.999
-                   else f"(de-risking: loss is inside the "
+        scale = guard.risk_scale(equity)
+        if guard.throttle_on or getattr(guard, "scaling_on", False):
+            if scale > 1.001:
+                band = f"(cushion scaling: dollar risk at {scale:.2f}× the base dial)"
+            elif getattr(guard, "scaling_on", False) and equity > guard.base > 0 \
+                    and scale < 0.999:
+                band = "(dollar-frozen: the account has outgrown the base dial)"
+            elif scale >= 0.999:
+                band = "(full size — above the de-risking band)"
+            else:
+                band = (f"(de-risking: loss is inside the "
                         f"{_pct(cfg.throttle_start_loss)}→"
-                        f"{_pct(cfg.throttle_floor_loss)} ramp)"))
+                        f"{_pct(cfg.throttle_floor_loss)} ramp)")
+            lines.append(f"  risk scale: size multiplier {scale:.2f} {band}")
         return lines
 
     def guard_posture(self, guard, equity: float) -> str:

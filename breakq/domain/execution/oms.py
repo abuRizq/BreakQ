@@ -253,6 +253,30 @@ class OrderPlanner:
             signal_id=signal_id,
         )
 
+    # ── partial close (hedging by-price TP1) ──────────────────────────────────
+    def plan_partial_close(self, position: BrokerPosition, filters: SymbolFilters,
+                           qty: float, signal_id: str = "tp1",
+                           seq: int = 8) -> OrderRequest:
+        """A reduce-only MARKET order that closes *qty* of *position* (taker).
+
+        The by-price TP1 scale-out for HEDGING venues, where a resting
+        reduce-only limit would open an opposite hedge leg instead of scaling
+        out (a netting venue rests the TP1 limit and never needs this).  The
+        role stays TAKE_PROFIT (it *is* the TP1 fill, paid taker instead of
+        maker); ``seq`` defaults to 8 because the bracket already reserves
+        TAKE_PROFIT seq 1 (the resting TP1) and seq 9 (the final TP) — a
+        collision would hit the venue's idempotency and return the resting
+        order instead of executing the close."""
+        exit_side = OrderSide.for_exit(position.direction)
+        q = filters.round_qty(min(abs(qty), abs(position.qty)))
+        return OrderRequest(
+            symbol=position.symbol, side=exit_side, type=OrderType.MARKET,
+            quantity=q, reduce_only=True, role=OrderRole.TAKE_PROFIT,
+            client_order_id=client_order_id(signal_id, OrderRole.TAKE_PROFIT,
+                                            seq=seq, prefix=self.id_prefix),
+            signal_id=signal_id,
+        )
+
 
 # ── reconciliation ───────────────────────────────────────────────────────────
 @dataclass(frozen=True)

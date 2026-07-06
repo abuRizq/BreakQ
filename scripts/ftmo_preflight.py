@@ -194,9 +194,10 @@ def main() -> int:
     # margin mode: netting vs hedging (FTMO's default)
     if diag.get("hedging"):
         print("[note] RETAIL_HEDGING account (FTMO default): supported — the engine "
-              "presents one net position per symbol and closes by ticket. The "
-              "partial TP1 scale-out is DISABLED on hedging accounts (SL + trail + "
-              "final TP manage the position).")
+              "presents one net position per symbol and closes by ticket. No "
+              "reduce-only TP1 rests on the venue; the LiveTrader banks the "
+              "partial TP1 BY PRICE at the bar that touches the level (taker "
+              "fill + breakeven ratchet), matching the simulator's structure.")
 
     # demo/real vs config intent
     venue = diag.get("venue", "")

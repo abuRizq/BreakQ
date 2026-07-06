@@ -94,7 +94,8 @@ class LiveTrader:
         self.halted = False
 
         snap = broker.account_snapshot()
-        self.guard = LossGuard(cfg.risk.daily_brake, snap.equity)
+        self.guard = LossGuard(cfg.risk.daily_brake, snap.equity,
+                               scaling=cfg.risk.equity_scaling)
         # managed: symbol -> {signal_id, direction, init_qty, entry_price, atr,
         #                     stop, high_water, trail_seq, tp1_done}
         self.managed: dict[str, dict] = {}
@@ -347,8 +348,11 @@ class LiveTrader:
         # 5) loss guard on REAL equity
         snap = self._check_guard(snap)
 
-        # 6) trail server-side stops (closed-bar chandelier — new data arrives
-        #    only on full cycles, so manage cycles never move a stop)
+        # 6) bank the by-price TP1 on hedging venues (a resting reduce-only
+        #    limit would open a hedge leg there), then trail server-side stops
+        #    (closed-bar chandelier — new data arrives only on full cycles, so
+        #    manage cycles never move a stop)
+        self._manage_tp1(snap, frames)
         if cfg.live.trail_enabled:
             self._trail(snap, frames)
 
@@ -382,7 +386,7 @@ class LiveTrader:
                     n=self._cycle, eq=snap.equity, fr=snap.available_balance,
                     no=len(live), mx=max_open, gr=gross,
                     lev=(gross / snap.equity if snap.equity > 0 else 0.0),
-                    th=self.guard.throttle_scale(snap.equity),
+                    th=self.guard.risk_scale(snap.equity),
                     halt=" | ENTRIES HALTED" if self.guard.entries_blocked else "",
                     nxt=(f" | next signal scan {next_close:%H:%M:%S} UTC"
                          if next_close is not None else "")))
@@ -503,27 +507,98 @@ class LiveTrader:
                 direction, meta["high_water"], atr, meta["stop"], filters)
             if new_stop is None:
                 continue
-            # Replace the resting stop: cancel old, place tighter.
-            old_cid = client_order_id(meta["signal_id"], OrderRole.STOP,
-                                      seq=meta.get("trail_seq", 0))
-            try:
-                self.broker.cancel_order(sym, old_cid)
-            except BrokerError as exc:
-                log.warning("trail cancel old stop %s failed: %s", sym, exc)
-            seq = meta.get("trail_seq", 0) + 1
-            req = self.planner.stop_replacement(meta["signal_id"], sym, direction,
-                                                new_stop, seq)
+            self._replace_stop(sym, meta, new_stop, snap, frames, event="TRAIL")
+
+    def _replace_stop(self, sym, meta, new_stop, snap, frames,
+                      event: str = "TRAIL") -> None:
+        """Replace the resting protective stop with a tighter one: cancel old,
+        place at *new_stop*; on rejection re-arm at the current level."""
+        direction = meta["direction"]
+        old_cid = client_order_id(meta["signal_id"], OrderRole.STOP,
+                                  seq=meta.get("trail_seq", 0))
+        try:
+            self.broker.cancel_order(sym, old_cid)
+        except BrokerError as exc:
+            log.warning("%s cancel old stop %s failed: %s", event.lower(), sym, exc)
+        seq = meta.get("trail_seq", 0) + 1
+        req = self.planner.stop_replacement(meta["signal_id"], sym, direction,
+                                            new_stop, seq)
+        try:
+            rep = self.broker.place_order(req)
+            self._record(rep, signal_id=meta["signal_id"])
+            meta["stop"] = new_stop
+            meta["trail_seq"] = seq
+            self._event(event, symbol=sym, stop=new_stop)
+        except OrderRejected as exc:
+            # Tightened stop rejected (e.g. would immediately trigger): the old
+            # stop is already cancelled, so re-arm at the current level.
+            log.warning("%s replace on %s rejected (%s); re-arming",
+                        event.lower(), sym, exc)
+            self._rearm_stop(sym, snap, frames)
+
+    # ── hedging by-price TP1 ──────────────────────────────────────────────────
+    def _manage_tp1(self, snap, frames) -> None:
+        """Bank the partial TP1 BY PRICE on hedging venues.
+
+        A hedging account cannot rest a reduce-only TP1 limit (the venue would
+        open an opposite hedge leg instead of scaling out — the MT5 adapter
+        skips it), so this reproduces the simulator's exact structure at the
+        bar close: when the freshly closed bar's range touches the TP1 level,
+        market-close ``tp1_fraction`` of the initial quantity and, when
+        ``breakeven_after_tp1`` is on, ratchet the protective stop to entry.
+        The only divergence from the backtest is the fill's liquidity (taker
+        instead of maker) — bounded by the spread.  Netting venues keep their
+        native resting TP1 and never enter this path."""
+        frac = float(self.cfg.execution.tp1_fraction)
+        if not getattr(self.broker, "hedging", False) or frac <= 0.0:
+            return
+        for sym, meta in list(self.managed.items()):
+            if meta.get("tp1_banked") or meta.get("tp1_done") \
+                    or not meta.get("tp1_price"):
+                continue
+            pos = snap.position(sym)
+            if pos is None or pos.is_flat:
+                continue
+            fdf = frames.get(sym)
+            if fdf is None or not len(fdf) or "high" not in fdf or "low" not in fdf:
+                continue
+            s = dir_sign(meta["direction"])
+            t1 = float(meta["tp1_price"])
+            hi = float(fdf["high"].iloc[-1])
+            lo = float(fdf["low"].iloc[-1])
+            if not ((hi >= t1) if s == 1 else (lo <= t1)):
+                continue
+            filters = self.broker.exchange_filters(sym)
+            init_qty = float(meta.get("init_qty", abs(pos.qty)))
+            bank = filters.round_qty(init_qty * frac)
+            remainder = abs(pos.qty) - bank
+            min_qty = float(getattr(filters, "min_qty", 0) or 0)
+            if bank <= 0 or remainder < min_qty:
+                bank = abs(pos.qty)   # the simulator's min-remainder fold: close all
+            req = self.planner.plan_partial_close(pos, filters, bank,
+                                                  signal_id=meta["signal_id"])
             try:
                 rep = self.broker.place_order(req)
-                self._record(rep, signal_id=meta["signal_id"])
-                meta["stop"] = new_stop
-                meta["trail_seq"] = seq
-                self._event("TRAIL", symbol=sym, stop=new_stop)
             except OrderRejected as exc:
-                # Tightened stop rejected (e.g. would immediately trigger): the old
-                # stop is already cancelled, so re-arm at the current level.
-                log.warning("trail replace on %s rejected (%s); re-arming", sym, exc)
-                self._rearm_stop(sym, snap, frames)
+                log.warning("TP1 bank on %s rejected: %s (position keeps riding "
+                            "its stop/trail/final TP)", sym, exc)
+                continue
+            self._record(rep, signal_id=meta["signal_id"])
+            meta["tp1_banked"] = True
+            meta["tp1_done"] = True
+            self._event("TP1_BANKED", symbol=sym, qty=rep.executed_qty,
+                        price=rep.avg_price, level=t1)
+            self._say(f"TP1 banked {sym}: closed {rep.executed_qty:,.6g} @ "
+                      f"{rep.avg_price:,.6g} (level {t1:,.6g}, by price on a "
+                      "hedging venue)")
+            if self.cfg.execution.breakeven_after_tp1:
+                entry = float(meta.get("entry_price", pos.entry_price))
+                be = filters.round_stop_price(
+                    entry, OrderSide.for_exit(meta["direction"]))
+                cur = float(meta.get("stop", be))
+                if (be > cur) if s == 1 else (be < cur):
+                    self._replace_stop(sym, meta, be, snap, frames,
+                                       event="BREAKEVEN")
 
     # ── entries ───────────────────────────────────────────────────────────────
     def _enter(self, signals, snap, last_price) -> None:
@@ -532,7 +607,7 @@ class LiveTrader:
         # snap is a frozen per-cycle snapshot: live positions and the throttle
         # scale are constant across the loop, so compute them once.
         live = snap.live_positions()
-        scale = self.guard.throttle_scale(snap.equity)
+        scale = self.guard.risk_scale(snap.equity)
         for sig in sorted(signals, key=lambda s: -s.score):
             if self.guard.entries_blocked:
                 self._event("BLOCKED", symbol=sig.symbol,

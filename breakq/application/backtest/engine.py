@@ -220,7 +220,8 @@ class Backtester:
         # The decision logic lives in the shared LossGuard (driven identically by
         # the live paper trader); only the flatten mechanics stay here.  Evaluated
         # on each marked bar's equity (no future bars => no-lookahead preserved).
-        guard = LossGuard(cfg.risk.daily_brake, cfg.backtest.initial_equity)
+        guard = LossGuard(cfg.risk.daily_brake, cfg.backtest.initial_equity,
+                          scaling=cfg.risk.equity_scaling)
 
         def _close_position(sym, pos, when, reason):
             """Force-close `pos` at `when`'s bar (taker exit); returns the Trade.
@@ -248,7 +249,7 @@ class Backtester:
                 if sym in pending:
                     sig = pending.pop(sym)
                     equity_now = portfolio.equity(last_price)
-                    throttle = guard.throttle_scale(equity_now)
+                    throttle = guard.risk_scale(equity_now)
                     heat_ok, heat_reason = governor.allow(sig, ts, portfolio.positions, equity_now, throttle)
                     if (sym not in portfolio.positions
                             and len(portfolio.positions) < cfg.risk.max_open_positions

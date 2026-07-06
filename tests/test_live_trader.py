@@ -323,3 +323,61 @@ def test_guard_falls_back_to_the_provider_clock_without_a_venue_estimate():
     trader.scanner.provider = type("_P", (), {"clock_offset_s": 3600.0})()
     assert trader._venue_now() == trader._provider_now()
     assert trader._venue_now() == _NOW + timedelta(hours=1)
+
+
+# ── hedging by-price TP1 (the portfolio campaign's live-fidelity path) ────────
+def _frame_hl(close, high, low, atr, ts):
+    return pd.DataFrame({"close": [close], "high": [high], "low": [low],
+                         "atr": [atr]},
+                        index=pd.DatetimeIndex([pd.Timestamp(ts, tz="UTC")]))
+
+
+def test_hedging_tp1_banks_by_price_and_moves_stop_to_breakeven():
+    """On a hedging venue (no resting reduce-only TP1) the trader must bank
+    tp1_fraction of the initial qty when a closed bar touches the TP1 level,
+    then ratchet the stop to breakeven — the simulator's exact structure."""
+    broker = _broker()
+    broker.hedging = True                     # flag the venue as hedging
+    cfg = _cfg()
+    cfg.execution.tp1_fraction = 0.5
+    cfg.execution.breakeven_after_tp1 = True
+    sig = _signal()                           # entry 27000, T1 = 27540
+    f1 = {"BTCUSDT": _frame_hl(27_000, 27_050, 26_900, 270, "2024-01-01 00:00")}
+    # bar HIGH pierces the 27540 TP1 while the close stays below it (so the
+    # fake exchange's resting orders do not settle at the mark)
+    f2 = {"BTCUSDT": _frame_hl(27_400, 27_600, 27_300, 270, "2024-01-01 04:00")}
+    events = []
+    trader = LiveTrader(_StubScanner([([sig], f1), ([], f2)]), broker, cfg,
+                        store=None, dry_run=True, clock=lambda: _NOW,
+                        events=events.append)
+    trader.step()
+    qty0 = abs(broker.account_snapshot().position("BTCUSDT").qty)
+    assert qty0 > 0
+
+    trader.step()
+    pos = broker.account_snapshot().position("BTCUSDT")
+    assert abs(pos.qty) == pytest.approx(qty0 * 0.5, rel=0.01)
+    meta = trader.managed["BTCUSDT"]
+    assert meta["tp1_banked"] and meta["tp1_done"]
+    # breakeven ratchet: the tracked stop moved up to the entry price
+    assert meta["stop"] == pytest.approx(27_000.0, abs=1.0)
+    assert any("TP1 banked" in str(e) for e in events)
+
+
+def test_netting_venue_keeps_resting_tp1_path_unchanged():
+    """Without the hedging flag the by-price path must stay inert (the venue's
+    resting TP1 limit is authoritative there)."""
+    broker = _broker()                        # FakeBroker: netting-style
+    cfg = _cfg()
+    cfg.execution.tp1_fraction = 0.5
+    sig = _signal()
+    f1 = {"BTCUSDT": _frame_hl(27_000, 27_050, 26_900, 270, "2024-01-01 00:00")}
+    f2 = {"BTCUSDT": _frame_hl(27_400, 27_600, 27_300, 270, "2024-01-01 04:00")}
+    trader = LiveTrader(_StubScanner([([sig], f1), ([], f2)]), broker, cfg,
+                        store=None, dry_run=True, clock=lambda: _NOW)
+    trader.step()
+    qty0 = abs(broker.account_snapshot().position("BTCUSDT").qty)
+    trader.step()
+    # no by-price bank happened; qty unchanged (marks never reached the level)
+    assert abs(broker.account_snapshot().position("BTCUSDT").qty) == qty0
+    assert not trader.managed["BTCUSDT"].get("tp1_banked")

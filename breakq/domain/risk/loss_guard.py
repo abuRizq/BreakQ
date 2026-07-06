@@ -19,7 +19,7 @@ from dataclasses import dataclass
 
 import pandas as pd
 
-from breakq.shared.config import DailyBrakeConfig
+from breakq.shared.config import DailyBrakeConfig, EquityScalingConfig
 
 
 @dataclass(frozen=True)
@@ -48,19 +48,24 @@ class LossGuard:
         if decision.flatten:
             <caller closes the book>
             guard.settle(post_flatten_equity)   # record the corrected equity
-        scale = guard.throttle_scale(intrabar_equity)   # de-risking multiplier
+        scale = guard.risk_scale(intrabar_equity)   # throttle x cushion scaling
         if not guard.entries_blocked:
             <open new positions with `scale`>
     """
 
-    def __init__(self, cfg: DailyBrakeConfig, initial_equity: float):
+    def __init__(self, cfg: DailyBrakeConfig, initial_equity: float,
+                 scaling: EquityScalingConfig | None = None):
         self.cfg = cfg
+        self.scaling = scaling
         self.base = cfg.initial_balance or initial_equity
         self.brake_on = cfg.enabled and (cfg.daily_halt_loss > 0
                                          or cfg.daily_entry_halt_loss > 0
                                          or cfg.static_floor_loss > 0)
         self.throttle_on = (cfg.throttle_enabled
                             and cfg.throttle_floor_loss > cfg.throttle_start_loss)
+        self.scaling_on = (scaling is not None and scaling.enabled
+                           and scaling.max_scale > 1.0
+                           and scaling.ramp_full_gain > scaling.ramp_start_gain)
         self._day = None
         self._day_open_equity = float(initial_equity)
         self._last_equity = float(initial_equity)
@@ -82,6 +87,33 @@ class LossGuard:
         frac = (cfg.throttle_floor_loss - loss) / (cfg.throttle_floor_loss - cfg.throttle_start_loss)
         frac = max(0.0, min(1.0, frac))
         return cfg.throttle_min_scale + (1.0 - cfg.throttle_min_scale) * frac
+
+    # ── cushion-based upside scaling (CPPI; see EquityScalingConfig) ─────────
+    def risk_scale(self, equity: float) -> float:
+        """The full risk multiplier for this bar/cycle: the floor throttle's
+        de-risking below/near the base, times the cushion ramp above it.
+
+        Above the base the multiplier ramps linearly from 1.0 at
+        ``ramp_start_gain`` to ``max_scale`` at ``ramp_full_gain`` — but is
+        always capped by ``max_scale * base / equity``, which holds DOLLAR
+        risk (scale x equity) at or under ``max_scale`` x the base dial: the
+        venue's daily loss line is fixed dollars of initial, so dollar risk
+        must plateau no matter how large the cushion grows.  With scaling
+        disabled this is exactly ``throttle_scale`` (byte-identical default).
+        Causal: reads only the supplied equity vs the static base."""
+        scale = self.throttle_scale(equity)
+        if not self.scaling_on or equity <= self.base:
+            return scale
+        s = self.scaling
+        gain = (equity - self.base) / self.base
+        frac = (gain - s.ramp_start_gain) / (s.ramp_full_gain - s.ramp_start_gain)
+        frac = max(0.0, min(1.0, frac))
+        ramp = 1.0 + (s.max_scale - 1.0) * frac
+        # dollar_cap > 1 exactly while equity < max_scale*base, so a plain min
+        # ramps first, then freezes dollar risk (the multiplier legitimately
+        # falls below 1.0 on a very large account — fixed dollars, smaller %).
+        dollar_cap = s.max_scale * self.base / equity
+        return scale * min(ramp, dollar_cap)
 
     # ── daily brake + static floor ───────────────────────────────────────────
     @property
@@ -123,8 +155,17 @@ class LossGuard:
                 and equity <= self.base * (1.0 - cfg.static_floor_loss)):
             self.stopped = True
             return GuardDecision(flatten=True, reason="static_floor_stop")
+        # Daily-threshold reference: with cushion scaling on, anchor the daily
+        # fractions to min(day-open, initial) DOLLARS — the venue's daily line
+        # is a fixed dollar amount of initial, so a fraction of a grown
+        # day-open equity would drift past it (at day-open >= initial/(1-f)
+        # the halt fires only after the real line is already breached).
+        # Without scaling the reference is the day-open equity, byte-identical
+        # to the historical behavior (harvested accounts sit near initial).
+        ref = (min(self._day_open_equity, self.base) if self.scaling_on
+               else self._day_open_equity)
         if (not self.stopped and not self.halted_today and cfg.daily_halt_loss > 0
-                and equity <= self._day_open_equity * (1.0 - cfg.daily_halt_loss)):
+                and equity <= self._day_open_equity - ref * cfg.daily_halt_loss):
             self.halted_today = True
             self.halt_days += 1
             return GuardDecision(flatten=True, reason="daily_brake_halt")
@@ -133,7 +174,7 @@ class LossGuard:
         # stops/targets -- no flatten, so the decision stays a no-op.
         if (not self.stopped and not self.entry_halted_today
                 and cfg.daily_entry_halt_loss > 0
-                and equity <= self._day_open_equity * (1.0 - cfg.daily_entry_halt_loss)):
+                and equity <= self._day_open_equity - ref * cfg.daily_entry_halt_loss):
             self.entry_halted_today = True
         return _NOOP_DECISION
 

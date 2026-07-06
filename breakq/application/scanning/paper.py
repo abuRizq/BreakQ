@@ -55,7 +55,8 @@ class PaperTrader:
         # book is validated against (off by default).  NOTE: the paper trader runs
         # no PortfolioGovernor, so the throttle here de-risks position SIZE only;
         # the backtest additionally scales the governor heat cap by the same factor.
-        self.guard = LossGuard(cfg.risk.daily_brake, cash)
+        self.guard = LossGuard(cfg.risk.daily_brake, cash,
+                               scaling=cfg.risk.equity_scaling)
         if store is not None and initial_equity is None:
             saved_cash = store.kv_get("paper_cash")
             if saved_cash is not None:
@@ -198,7 +199,7 @@ class PaperTrader:
                 break
             ref = last_price.get(sig.symbol, sig.entry)
             equity = self.portfolio.equity(last_price)
-            scale = self.guard.throttle_scale(equity)
+            scale = self.guard.risk_scale(equity)
             pos = self.sim.open_from_signal(self.portfolio, sig, ref, sig.ts, equity,
                                             scale=scale)
             if pos is not None:

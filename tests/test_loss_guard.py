@@ -246,3 +246,82 @@ def test_paper_flatten_closes_the_book():
     trader._flatten({"ALPHA": 100.0}, frames, frames["ALPHA"].index[-1])
     assert len(trader.portfolio.positions) == 0
     assert trader.portfolio.trades[-1].reason == "daily_brake"
+
+
+# ── cushion-based equity scaling (upside CPPI; EquityScalingConfig) ───────────
+def _scaling_guard(base=10_000.0, **over):
+    from breakq.shared.config import EquityScalingConfig
+    brake = DailyBrakeConfig(enabled=True, initial_balance=base,
+                             daily_halt_loss=0.03, daily_entry_halt_loss=0.02,
+                             throttle_enabled=True, throttle_start_loss=0.03,
+                             throttle_floor_loss=0.09, throttle_min_scale=0.10)
+    scaling = EquityScalingConfig(enabled=True, ramp_start_gain=0.10,
+                                  ramp_full_gain=0.20, max_scale=1.8)
+    for k, v in over.items():
+        setattr(scaling, k, v)
+    return LossGuard(brake, base, scaling=scaling)
+
+
+def test_risk_scale_disabled_equals_throttle_scale():
+    brake = DailyBrakeConfig(enabled=True, initial_balance=10_000.0,
+                             throttle_enabled=True, throttle_start_loss=0.03,
+                             throttle_floor_loss=0.09, throttle_min_scale=0.10)
+    g = LossGuard(brake, 10_000.0)                      # no scaling config
+    for eq in (10_500.0, 10_000.0, 9_500.0, 9_200.0):
+        assert g.risk_scale(eq) == g.throttle_scale(eq)
+
+
+def test_risk_scale_ramp_and_dollar_cap():
+    g = _scaling_guard()
+    # below/at initial: no upscale (throttle handles the downside)
+    assert g.risk_scale(10_000.0) == 1.0
+    assert g.risk_scale(9_800.0) == 1.0                 # above the throttle band
+    # below the ramp start (+10%): still 1.0
+    assert g.risk_scale(10_900.0) == 1.0
+    # mid-ramp (+15%): halfway to max_scale = 1.4
+    assert g.risk_scale(11_500.0) == pytest.approx(1.4)
+    # at/above full ramp (+20%): capped by min(1.8, 1.8*base/equity)
+    assert g.risk_scale(12_000.0) == pytest.approx(min(1.8, 1.8 * 10_000 / 12_000))
+    # dollar freeze: scale * equity is constant = max_scale * base
+    for eq in (18_000.0, 25_000.0, 40_000.0):
+        assert g.risk_scale(eq) * eq == pytest.approx(1.8 * 10_000.0)
+
+
+def test_risk_scale_composes_with_floor_throttle():
+    g = _scaling_guard()
+    # deep in the throttle band the upscale must stay inert and the
+    # de-risking multiplier must pass through unchanged
+    assert g.risk_scale(9_200.0) == pytest.approx(g.throttle_scale(9_200.0))
+    assert g.risk_scale(9_200.0) < 1.0
+
+
+def test_daily_thresholds_dollar_anchor_above_initial():
+    """With scaling on, the daily halt must anchor to INITIAL dollars once
+    day-open exceeds initial — a fraction of grown day-open equity would fire
+    only after the venue's fixed-dollar daily line was already breached."""
+    g = _scaling_guard()
+    prev = pd.Timestamp("2024-02-29 20:00", tz="UTC")
+    g.evaluate(prev, 20_000.0)      # prior-day close: carried into the day roll
+    ts = pd.Timestamp("2024-03-01 00:00", tz="UTC")
+    g.evaluate(ts, 20_000.0)                            # day opens at 2x initial
+    # -3% of day-open would be -600; the venue line is 5% of initial = 500.
+    # The dollar-anchored halt must fire at day-open - 3%*initial = 19,700.
+    d = g.evaluate(ts + pd.Timedelta(hours=4), 19_710.0)
+    assert not d.flatten                                # -290 vs initial: inside
+    d = g.evaluate(ts + pd.Timedelta(hours=8), 19_690.0)
+    assert d.flatten and d.reason == "daily_brake_halt"  # -310 of initial: halt
+
+
+def test_daily_thresholds_unchanged_without_scaling():
+    brake = DailyBrakeConfig(enabled=True, initial_balance=10_000.0,
+                             daily_halt_loss=0.03)
+    g = LossGuard(brake, 10_000.0)
+    prev = pd.Timestamp("2024-02-29 20:00", tz="UTC")
+    g.evaluate(prev, 20_000.0)      # prior-day close: carried into the day roll
+    ts = pd.Timestamp("2024-03-01 00:00", tz="UTC")
+    g.evaluate(ts, 20_000.0)
+    # legacy behavior: -3% of DAY-OPEN (=600) is the trigger
+    d = g.evaluate(ts + pd.Timedelta(hours=4), 19_500.0)
+    assert not d.flatten
+    d = g.evaluate(ts + pd.Timedelta(hours=8), 19_395.0)
+    assert d.flatten and d.reason == "daily_brake_halt"

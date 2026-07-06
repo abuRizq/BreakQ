@@ -2,7 +2,10 @@ import numpy as np
 import pandas as pd
 
 from breakq.shared.config import RiskConfig
-from breakq.domain.signals import DonchianBreakout, build_signal, enrich
+from breakq.domain.signals import (
+    CompressionExpansion, DonchianBreakout, SessionORB, SnapBack,
+    TimeSeriesMomentum, build_signal, enrich,
+)
 from breakq.domain.signals.scoring import composite, grade
 
 from conftest import make_breakout_df
@@ -31,6 +34,13 @@ def test_no_lookahead_for_all_strategies(breakout_df):
 
     for strat in (
         DonchianBreakout({"adx_min": 0, "vol_z_min": 0.0}),
+        CompressionExpansion({"min_squeeze_bars": 1, "arm_grace_bars": 5}),
+        TimeSeriesMomentum({"velocity_min": 0.1, "adx_min": 0,
+                            "use_trend_filter": False}),
+        SnapBack({"stretch_atr_min": 0.0, "rsi_hi": 50.0, "rsi_lo": 50.0,
+                  "adx_max": 99.0}),
+        SessionORB({"session": "week", "vol_z_min": -5.0}),
+        SessionORB({"session": "day", "vol_z_min": -5.0}),
     ):
         l1, s1, _ = strat.compute(enrich(breakout_df))
         l2, s2, _ = strat.compute(enrich(df2))

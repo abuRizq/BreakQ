@@ -110,6 +110,41 @@ class DailyBrakeConfig:
 
 
 @dataclass
+class EquityScalingConfig:
+    """Cushion-based risk scaling for STATIC-floor prop accounts (off by default).
+
+    FTMO's 2-Step Maximum Loss is a fixed dollar floor off the INITIAL balance,
+    so banked profit is genuine, exploitable risk capacity — the upside mirror
+    of the daily-brake's responsive floor throttle (a CPPI structure: the risk
+    budget grows with the cushion above the floor).  Two geometric facts bound
+    it, both measured in the 2026-07 portfolio campaign:
+
+      * The ramp may only begin once the cushion covers the AMPLIFIED
+        worst-start excursion (scale up at a peak and the next drawdown arrives
+        at full size), so ``ramp_start_gain`` belongs at/above the book's
+        measured worst-start loss-from-initial.
+      * The daily 5% line is ALSO fixed dollars of initial — it does not grow
+        with equity — so past the ramp the multiplier DECAYS as
+        ``max_scale * base / equity``: dollar risk per trade is capped forever
+        at ``max_scale`` x the base dial, and risk as a fraction of a growing
+        account falls.  Size ``max_scale`` so the worst backtested day's
+        dollars stay inside the daily line's dollars.
+
+    When enabled, the LossGuard's daily-brake thresholds become DOLLAR-ANCHORED
+    (fractions of min(day-open, initial) instead of day-open), because a
+    fraction-of-day-open halt drifts past the venue's fixed-dollar daily line
+    once equity runs above ~1/(1-f) of initial.  The multiplier rides the same
+    seam as the floor throttle — per-trade size AND the governor heat cap
+    together (scaling size alone is inert when the heat cap binds).  Causal:
+    keyed on current equity vs the static base only.
+    """
+    enabled: bool = False
+    ramp_start_gain: float = 0.10   # cushion (gain-from-initial) where the ramp begins
+    ramp_full_gain: float = 0.20    # cushion where the ramp reaches max_scale
+    max_scale: float = 1.8          # dollar-risk ceiling as a multiple of the base dial
+
+
+@dataclass
 class RiskConfig:
     stop_atr_mult: float = 2.0          # initial stop distance in ATRs
     target_r_multiples: tuple = (1.0, 2.0, 3.0)
@@ -135,6 +170,8 @@ class RiskConfig:
     auto_withdraw: AutoWithdrawConfig = field(default_factory=AutoWithdrawConfig)
     # ── FTMO-style mechanical loss guard (off by default) ──
     daily_brake: DailyBrakeConfig = field(default_factory=DailyBrakeConfig)
+    # ── cushion-based risk scaling for static-floor prop accounts (off by default) ──
+    equity_scaling: EquityScalingConfig = field(default_factory=EquityScalingConfig)
 
 
 # ── TCA: Transaction Cost Analysis (Almgren-Chriss market-impact model) ──────

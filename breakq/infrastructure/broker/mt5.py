@@ -378,10 +378,12 @@ class MT5Broker(Broker):
             if self.hedging and req.reduce_only:
                 # A resting reduce-only order cannot exist on a hedging account: a
                 # pending limit there OPENS an opposite hedge rather than scaling
-                # the position out.  Skip it — the position rides on its
-                # server-side SL + final TP + the chandelier trail (which the
-                # LiveTrader activates by price on a hedging venue).  Documented
-                # divergence: no partial TP1 scale-out on hedging accounts.
+                # the position out.  Skip it — the LiveTrader banks the partial
+                # TP1 BY PRICE instead (a quantity-aware close-by-ticket market
+                # deal at the bar that touches the level), and the position
+                # keeps its server-side SL + final TP + the chandelier trail.
+                # The only divergence from the simulator is the banked half's
+                # taker fill (bounded by the spread).
                 rep = self._skip_reduce_only_pending(req)
             else:
                 rep = self._place_pending(req)
@@ -488,23 +490,38 @@ class MT5Broker(Broker):
 
     # ── hedging-account close routing ─────────────────────────────────────────────
     def _close_hedged(self, req: OrderRequest, meta: dict) -> OrderReport:
-        """Flatten a hedging symbol by iterating its position tickets and sending
-        an opposite DEAL bound to each (``position=ticket``).  In this engine a
-        reduce-only MARKET is always a FULL flatten (kill-switch / loss-guard /
-        ``breakq flatten``), so EVERY ticket of the symbol is closed — both legs of
-        any hedge — leaving the symbol truly flat."""
+        """Close a hedging symbol by iterating its position tickets and sending
+        an opposite DEAL bound to each (``position=ticket``).
+
+        A FLATTEN-role request (kill-switch / loss-guard / ``breakq flatten``)
+        closes EVERY ticket fully — both legs of any hedge — leaving the symbol
+        truly flat regardless of the request's net quantity.  Any other
+        reduce-only MARKET (the by-price TP1 partial scale-out) closes only the
+        requested quantity, partial-closing the last ticket as needed."""
         mt5 = self._mt5
         contract = meta["contract_size"]
         tickets = list(mt5.positions_get(symbol=req.symbol) or ())
         if not tickets:
             raise OrderRejected("reduce-only order with no position", code=-2022)
         buy_type = int(getattr(mt5, "POSITION_TYPE_BUY", 0))
+        full_flatten = req.role is OrderRole.FLATTEN
+        remaining = (float("inf") if full_flatten
+                     else self._to_lots(req.quantity, meta))
+        if remaining <= 0:
+            raise OrderRejected(
+                f"partial close volume rounds to zero for {req.symbol}", code=-1013)
         total_units = 0.0
         last_px = 0.0
         for p in tickets:
+            if remaining <= 0:
+                break
+            vol = float(p.volume) if full_flatten else min(float(p.volume), remaining)
             close_side = OrderSide.SELL if int(p.type) == buy_type else OrderSide.BUY
-            last_px = self._close_ticket(req.symbol, p, close_side, meta) or last_px
-            total_units += float(p.volume) * contract
+            last_px = self._close_ticket(req.symbol, p, close_side, meta,
+                                         volume=vol) or last_px
+            total_units += vol * contract
+            if not full_flatten:
+                remaining -= vol
         return OrderReport(
             symbol=req.symbol, client_order_id=req.client_order_id,
             exchange_order_id=str(getattr(tickets[-1], "ticket", "") or ""),
@@ -514,23 +531,25 @@ class MT5Broker(Broker):
         )
 
     def _close_ticket(self, symbol: str, pos, close_side: OrderSide,
-                      meta: dict) -> float:
-        """Close ONE position ticket with an opposite MARKET DEAL bound to it
-        (``position=ticket``), falling back through the venue-allowed filling
-        modes.  Returns the fill price."""
+                      meta: dict, volume: float | None = None) -> float:
+        """Close ONE position ticket (fully, or partially when *volume* is
+        given) with an opposite MARKET DEAL bound to it (``position=ticket``),
+        falling back through the venue-allowed filling modes.  Returns the
+        fill price."""
         is_buy = close_side is OrderSide.BUY
+        vol = float(pos.volume if volume is None else volume)
         fills = self._fill_sequence(meta)
         for i, fill in enumerate(fills):
             tick = self._fresh_tick(symbol)
             ref = float(tick.ask if is_buy else tick.bid)
             request = self._deal_request(
-                symbol, is_buy, float(pos.volume), ref, fill, position=pos.ticket)
+                symbol, is_buy, vol, ref, fill, position=pos.ticket)
             result = self._send_deal(request, f"closing {symbol} ticket {pos.ticket}")
             retcode = int(getattr(result, "retcode", 0))
             if retcode in _RETCODE_DONE:
                 px = float(getattr(result, "price", 0.0) or 0.0) or ref
                 log.info("MT5 CLOSE %s ticket=%s vol=%s @ %s", symbol, pos.ticket,
-                         pos.volume, px)
+                         vol, px)
                 return px
             if retcode == _RETCODE_INVALID_FILL and i + 1 < len(fills):
                 continue                       # try the next allowed filling mode
@@ -542,8 +561,9 @@ class MT5Broker(Broker):
         """Hedging accounts have no resting reduce-only order (see place_order):
         report it as CANCELED so the caller sees a resolved outcome and rests
         nothing on the venue."""
-        log.info("MT5 hedging: skipping resting reduce-only %s on %s (no partial "
-                 "scale-out on a hedging account; SL + trail + final TP manage it)",
+        log.info("MT5 hedging: skipping resting reduce-only %s on %s (a pending "
+                 "would open a hedge leg; the LiveTrader banks TP1 by price "
+                 "and SL + trail + final TP manage the rest)",
                  req.role.value, req.symbol)
         return OrderReport(
             symbol=req.symbol, client_order_id=req.client_order_id,
