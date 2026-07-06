@@ -250,6 +250,7 @@ class Backtester:
                     sig = pending.pop(sym)
                     equity_now = portfolio.equity(last_price)
                     throttle = guard.risk_scale(equity_now)
+                    throttle *= float(cfg.risk.strategy_risk_scale.get(sig.strategy, 1.0))
                     heat_ok, heat_reason = governor.allow(sig, ts, portfolio.positions, equity_now, throttle)
                     if (sym not in portfolio.positions
                             and len(portfolio.positions) < cfg.risk.max_open_positions

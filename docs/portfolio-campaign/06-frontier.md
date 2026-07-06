@@ -1,5 +1,16 @@
 # Frequency-vs-KPI Frontier (Phase 3)
 
+> **2026-07-06 update — the per-family research campaign moved the frontier.**
+> The Family-E weekly-ORB leg (`docs/portfolio-campaign/10-family-research.md`) was
+> validated and admitted risk-capped: the **v2 book**
+> (`config/portfolio-v2-hybrid-live.yaml`, A + E at joint knife-edge r 0.0056) delivers
+> **~124 trades/yr at CAGR 21.0% / Sharpe 1.92 / Sortino 2.35 / PF 1.63 / worst day
+> −2.74% / zero breach days** — more frequency at *better* KPIs than every row below
+> (v1's frontier was ~93/yr at 18.5%/1.83). E-leg holdout formally failed its ratio
+> floors (weak year, same shape as v1's lockbox) ⇒ v2 sits behind the same demo-soak
+> gate. Families C/D measured dead (C Round-2 registered), B validated-but-synergy-failed.
+> The rows below are the v1 (breakout-only) frontier, kept for the record.
+
 **All rows:** assembled book (governor + two-stage daily brake + floor throttle active), in-sample 2019-09 → 2025-07-01 (lockbox untouched), full measured costs (−30%/yr swap, 3.25 bps/side commission, 4 bps slippage, TCA off / futures margin on, 2× leverage), $10k basis, harvest-aware compliance at four day-anchors + worst-start stresses. Source: `runs/screen/sizing-frontier.json` + the r-probes.
 
 **Pre-registered floors:** Sharpe ≥ 1.5 · PF ≥ 1.5 · Sortino ≥ 2.0 · zero daily-line breaches · LFI inside 10% incl. worst starts.

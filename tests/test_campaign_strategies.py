@@ -118,3 +118,95 @@ def test_unknown_param_rejected(cls):
 def test_session_orb_bad_session_rejected():
     with pytest.raises(ValueError):
         SessionORB({"session": "hour"})
+
+
+@pytest.mark.parametrize("cls,base_params,gate_params", [
+    (CompressionExpansion, {"min_squeeze_bars": 1, "arm_grace_bars": 5},
+     {"vol_z_min": 0.5, "max_ratio": 0.95, "use_trend_filter": True}),
+    (SnapBack, {"bb_k": 1.5, "stretch_atr_min": 0.0,
+                "rsi_hi": 50.0, "rsi_lo": 50.0, "adx_max": 99.0},
+     {"natr_rank_max": 0.6}),
+])
+def test_round1_gates_subset_and_contract(cls, base_params, gate_params):
+    """Every Round-1 opt-in gate may only REMOVE signals from the registered
+    mask, and explain() must track the gated mask exactly."""
+    base = cls(dict(base_params))
+    gated = cls({**base_params, **gate_params})
+    df = _walk(n=700, seed=11)
+    bl, bs, _ = base.compute(enrich(df.copy()))
+    gl, gs, _ = gated.compute(enrich(df.copy()))
+    assert not (gl & ~bl).any() and not (gs & ~bs).any(), "gates added signals"
+    assert int(gl.sum() + gs.sum()) < int(bl.sum() + bs.sum()), "gates never bind"
+    _assert_explain_matches_mask(gated, df)
+
+
+def test_snapback_reject_trigger_contract_and_fires():
+    """Round-2 'reject' trigger: explain() tracks the mask exactly, the mask
+    fires under permissive params, and it is disjoint from the pierce mask
+    (a rejection bar is by definition back inside the band)."""
+    params = {"bb_k": 1.5, "stretch_atr_min": 0.0,
+              "rsi_hi": 50.0, "rsi_lo": 50.0, "adx_max": 99.0}
+    rej = SnapBack({**params, "trigger": "reject"})
+    fires = 0
+    for seed in (3, 5, 7, 11):
+        df = _walk(seed=seed)
+        _assert_explain_matches_mask(rej, df)
+        fdf = enrich(df.copy())
+        rl, rs_, _ = rej.compute(fdf)
+        fires += int(rl.sum()) + int(rs_.sum())
+        fdf2 = enrich(df.copy())
+        pl, ps, sdf = SnapBack(dict(params)).compute(fdf2)
+        # a bar cannot be both a fresh pierce and a confirmed rejection
+        assert not (rl & pl.reindex(rl.index, fill_value=False)).any()
+        assert not (rs_ & ps.reindex(rs_.index, fill_value=False)).any()
+    assert fires > 0, "reject trigger never fires even with permissive params"
+
+
+def test_snapback_bad_trigger_rejected():
+    with pytest.raises(ValueError):
+        SnapBack({"trigger": "bounce"})
+
+
+def test_tsmom_round1_er_gate_subset_and_contract():
+    """The opt-in er_min gate may only REMOVE signals, and explain() must
+    track it exactly (incl. NaN warm-up)."""
+    base = TimeSeriesMomentum({"velocity_min": 0.1, "adx_min": 0,
+                               "use_trend_filter": False})
+    gated = TimeSeriesMomentum({"velocity_min": 0.1, "adx_min": 0,
+                                "use_trend_filter": False, "er_min": 0.3})
+    df = _walk(n=700, seed=11)
+    bl, bs, _ = base.compute(enrich(df.copy()))
+    gl, gs, _ = gated.compute(enrich(df.copy()))
+    assert not (gl & ~bl).any() and not (gs & ~bs).any(), "gate added signals"
+    assert int(gl.sum() + gs.sum()) < int(bl.sum() + bs.sum()), "gate never binds"
+    _assert_explain_matches_mask(gated, df)
+
+
+def test_session_orb_round1_gates_subset_and_contract():
+    """The Round-1 opt-in gates (width bounds + trend filter) may only REMOVE
+    signals from the ungated mask, and explain() must track them exactly."""
+    base = SessionORB({"session": "week", "vol_z_min": -5.0})
+    gated = SessionORB({"session": "week", "vol_z_min": -5.0,
+                        "min_range_atr": 0.5, "max_range_atr": 4.0,
+                        "use_trend_filter": True})
+    df = _walk(n=700, seed=11)
+    bl, bs, _ = base.compute(enrich(df.copy()))
+    gl, gs, _ = gated.compute(enrich(df.copy()))
+    assert not (gl & ~bl).any() and not (gs & ~bs).any(), "gates added signals"
+    assert int(gl.sum() + gs.sum()) < int(bl.sum() + bs.sum()), "gates never bind"
+    _assert_explain_matches_mask(gated, df)
+
+
+def test_session_orb_defaults_unchanged_by_round1_gates():
+    """Default params leave the mask byte-for-byte identical to the
+    pre-Round-1 registered mechanism (gates off)."""
+    df = _walk(n=600, seed=13)
+    fdf = enrich(df.copy())
+    strat = SessionORB({"vol_z_min": -5.0})
+    l, s, sdf = strat.compute(fdf)
+    # reconstruct the registered ungated mask from the stored levels
+    c = sdf["close"]
+    vol_ok = sdf["vol_z"] >= -5.0
+    exp_l = strat._fresh(c > sdf["so_hi"]) & vol_ok
+    exp_s = strat._fresh(c < sdf["so_lo"]) & vol_ok
+    assert l.equals(exp_l) and s.equals(exp_s)

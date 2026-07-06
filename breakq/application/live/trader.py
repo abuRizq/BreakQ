@@ -638,9 +638,11 @@ class LiveTrader:
                 self._say(f"BLOCKED {sig.symbol}: at max_open_positions ({max_open})")
                 break
             filters = self.broker.exchange_filters(sig.symbol)
+            leg_scale = scale * float(
+                cfg.risk.strategy_risk_scale.get(sig.strategy, 1.0))
             plan = self.planner.plan_entry(
                 sig, filters, snap.equity,
-                available_margin=snap.available_balance, scale=scale)
+                available_margin=snap.available_balance, scale=leg_scale)
             if plan is None:
                 self._event("BLOCKED", symbol=sig.symbol, reason="unsizeable")
                 self._say(f"BLOCKED {sig.symbol}: unsizeable (below min lot / no margin)")
@@ -648,7 +650,7 @@ class LiveTrader:
             if self.analyst is not None:
                 # The sizing arithmetic, step by step, before the ticket goes out.
                 self._say(self.analyst.sizing_walkthrough(
-                    sig, equity=snap.equity, risk_cfg=self.cfg.risk, scale=scale,
+                    sig, equity=snap.equity, risk_cfg=self.cfg.risk, scale=leg_scale,
                     plan_qty=plan.qty, notional=plan.notional,
                     leverage=self.planner.leverage,
                     available_margin=snap.available_balance))

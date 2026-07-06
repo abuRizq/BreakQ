@@ -200,6 +200,7 @@ class PaperTrader:
             ref = last_price.get(sig.symbol, sig.entry)
             equity = self.portfolio.equity(last_price)
             scale = self.guard.risk_scale(equity)
+            scale *= float(self.cfg.risk.strategy_risk_scale.get(sig.strategy, 1.0))
             pos = self.sim.open_from_signal(self.portfolio, sig, ref, sig.ts, equity,
                                             scale=scale)
             if pos is not None:

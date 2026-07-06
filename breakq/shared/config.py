@@ -172,6 +172,12 @@ class RiskConfig:
     daily_brake: DailyBrakeConfig = field(default_factory=DailyBrakeConfig)
     # ── cushion-based risk scaling for static-floor prop accounts (off by default) ──
     equity_scaling: EquityScalingConfig = field(default_factory=EquityScalingConfig)
+    # ── per-strategy risk multipliers (empty = every leg at full dial) ──
+    # {strategy_name: multiplier} applied on top of risk_per_trade for that
+    # leg's entries — the mechanism behind per-leg risk caps in a multi-leg
+    # book (e.g. a WARN-admitted leg capped to a slice of the daily budget).
+    # Scales BOTH the position size and the governor heat contribution.
+    strategy_risk_scale: dict = field(default_factory=dict)
 
 
 # ── TCA: Transaction Cost Analysis (Almgren-Chriss market-impact model) ──────

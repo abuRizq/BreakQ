@@ -35,12 +35,23 @@ def test_no_lookahead_for_all_strategies(breakout_df):
     for strat in (
         DonchianBreakout({"adx_min": 0, "vol_z_min": 0.0}),
         CompressionExpansion({"min_squeeze_bars": 1, "arm_grace_bars": 5}),
+        CompressionExpansion({"min_squeeze_bars": 1, "arm_grace_bars": 5,
+                              "vol_z_min": 0.5, "max_ratio": 0.95,
+                              "use_trend_filter": True}),
         TimeSeriesMomentum({"velocity_min": 0.1, "adx_min": 0,
                             "use_trend_filter": False}),
+        TimeSeriesMomentum({"velocity_min": 0.1, "adx_min": 0,
+                            "use_trend_filter": False, "er_min": 0.3}),
         SnapBack({"stretch_atr_min": 0.0, "rsi_hi": 50.0, "rsi_lo": 50.0,
                   "adx_max": 99.0}),
+        SnapBack({"stretch_atr_min": 0.0, "rsi_hi": 50.0, "rsi_lo": 50.0,
+                  "adx_max": 99.0, "natr_rank_max": 0.6}),
+        SnapBack({"stretch_atr_min": 0.0, "rsi_hi": 50.0, "rsi_lo": 50.0,
+                  "adx_max": 99.0, "trigger": "reject"}),
         SessionORB({"session": "week", "vol_z_min": -5.0}),
         SessionORB({"session": "day", "vol_z_min": -5.0}),
+        SessionORB({"session": "week", "vol_z_min": -5.0, "min_range_atr": 0.5,
+                    "max_range_atr": 6.0, "use_trend_filter": True}),
     ):
         l1, s1, _ = strat.compute(enrich(breakout_df))
         l2, s2, _ = strat.compute(enrich(df2))

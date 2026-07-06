@@ -1,0 +1,39 @@
+{
+ "schema": "portfolio-campaign.lockbox/1",
+ "config": "runs/screen/configs/assembly-Esolo.yaml",
+ "workspace": "D:\\projects\\BreakQ\\runs\\20260706T123917Z",
+ "window": {
+  "start": "2025-07-01 00:00:00+00:00",
+  "end": "2026-07-06 00:00:00+00:00",
+  "years": 1.013
+ },
+ "equity_metrics": {
+  "total_return_pct": 4.74,
+  "cagr_pct": 4.67,
+  "sharpe": 0.423,
+  "sortino": 0.58,
+  "max_drawdown_pct": -10.25
+ },
+ "trade_stats_window_entries": {
+  "trades": 121,
+  "trades_per_yr": 119.4,
+  "profit_factor": 1.114,
+  "win_rate": 0.3802,
+  "net_pnl": 500.57
+ },
+ "compliance": {
+  "worst_day_pct": -3.308,
+  "daily_breaches": 0,
+  "worst_lfi_pct": -5.193,
+  "total_breach": false
+ },
+ "floors": {
+  "sharpe>=1.5": false,
+  "pf>=1.5": false,
+  "sortino>=2.0": false,
+  "zero_daily_breaches": true,
+  "lfi_inside_10pct": true
+ },
+ "note": "a ~1-year window at ~90 trades/yr carries large sampling noise on ratio metrics; the pre-registered rule is pass/fail against the floors, reported unedited",
+ "verdict": "FAIL"
+}

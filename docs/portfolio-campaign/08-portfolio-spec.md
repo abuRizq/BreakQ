@@ -1,5 +1,21 @@
 # Portfolio Specification — Zero-Inheritance FTMO Campaign (Final Deliverable)
 
+> **2026-07-06 v2 addendum — the per-family research campaign added a second leg.**
+> The dedicated follow-on campaign (`10-family-research.md`) validated a **Family-E
+> weekly opening-range-breakout leg** and assembled the **v2 book**
+> (`config/portfolio-v2-hybrid-live.yaml`): Leg A unchanged + Leg E (weekly ORB,
+> `range_bars 4 / vol_z ≥ 2.0 / EMA-200-aligned`, risk-capped at 0.4× via the new
+> `risk.strategy_risk_scale`), joint knife-edge **r 0.0056**, same guard/universe/feed.
+> In-sample: **CAGR 21.0% · Sharpe 1.92 · Sortino 2.35 · PF 1.63 · ~124 trades/yr ·
+> worst day −2.74% · zero breach days (4 anchors) · worst-start LFI −1.9%** — better
+> than Leg-A-only on every axis. Held-out-year preview: +20.6% / Sharpe 1.42 / 150
+> trades-yr vs v1's +16.5% / 1.27 / 117. E's leg holdout formally FAILED its ratio
+> floors (PF 1.11 / Sharpe 0.42 — the same weak-year shape as v1's lockbox), so **v2
+> carries the same demo-soak gate as v1**; preflight READY (magic 990908). Full verdict
+> trail incl. the registered corr-criterion deviation: `10-family-research.md`.
+> Families C/D: measured dead (parked; C Round-2 registered). Family B: validated
+> standalone but failed the synergy gate — not in the book.
+
 **Campaign:** 2026-07-05 → 2026-07-06 · **Config:** `config/portfolio-hybrid-live.yaml` · **Account basis:** $10,000 FTMO **2-Step Swing** (the only variant permitting overnight/weekend holds — verified from FTMO's published rules, `02-ftmo-rulebook.md`).
 
 Every number below traces to a fresh campaign artifact (censuses `01/03`, cost model `04`, screen `05`, frontier `06`, lockbox `07`, tuning/sizing under `runs/screen/`). No prior repo result was inherited.

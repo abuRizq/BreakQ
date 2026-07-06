@@ -196,3 +196,34 @@ def test_end_date_only_no_late_bars():
     assert (result.equity.index < end_ts).all(), \
         "equity has timestamps after end_date"
 
+
+
+def test_strategy_risk_scale_halves_leg_size():
+    """risk.strategy_risk_scale multiplies one leg's position size (and only
+    that leg's); an empty dict is byte-for-byte identical to the default."""
+    from breakq.application.backtest import Backtester
+    from breakq.shared.config import EngineConfig
+    from breakq.infrastructure.data import SyntheticProvider
+    from breakq.domain.signals import DonchianBreakout
+
+    syms = ["ALPHA", "BETA"]
+    prov = SyntheticProvider(seed=11)
+    data = {s: prov.fetch_ohlcv(s, "1h", limit=1500) for s in syms}
+
+    def run(scale_map):
+        cfg = EngineConfig()
+        cfg.risk.min_score = 40.0
+        cfg.risk.risk_per_trade = 0.02
+        cfg.risk.strategy_risk_scale = dict(scale_map)
+        return Backtester([DonchianBreakout()], cfg, calendar="crypto").run(data, "1h")
+
+    base = run({})
+    empty_default = run({"other_strategy": 0.5})   # non-matching key: inert
+    assert (empty_default.equity.values == base.equity.values).all()
+
+    halved = run({"breakout": 0.5})
+    assert len(halved.trades) >= 1
+    # first trade of the halved run risks half the qty of the base run's
+    b0, h0 = base.trades[0], halved.trades[0]
+    assert b0.symbol == h0.symbol and b0.entry_ts == h0.entry_ts
+    assert h0.qty == pytest.approx(b0.qty * 0.5, rel=1e-6)

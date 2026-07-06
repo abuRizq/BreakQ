@@ -10,6 +10,13 @@ Long: the setup is ARMED when the squeeze held for at least
 the first close above the prior ``release_lookback``-bar Donchian high
 (channel shifted one bar so the release bar cannot define its own level).
 Short is the mirror image. Strictly causal: bar *i* uses bars <= *i* only.
+
+Round-1 research gates (docs/portfolio-campaign/10-family-research.md, all
+opt-in — defaults leave the registered mask byte-for-byte unchanged):
+``vol_z_min`` (release-bar participation floor, ≤0 = off), ``max_ratio``
+(pre-release squeeze-depth ceiling on the rolling-min BB/KC width ratio over
+the arm window — deeper compression stores more energy; ≥99 = off), and
+``use_trend_filter`` (EMA-200 alignment of the resolution, default off).
 """
 from __future__ import annotations
 
@@ -43,6 +50,10 @@ class CompressionExpansion(Strategy):
         # ... on at least one of this many bars before the release bar
         "arm_grace_bars": 3,
         "release_lookback": 10,
+        # Round-1 research gates (all off by default):
+        "vol_z_min": 0.0,        # release-bar participation floor (<=0 = off)
+        "max_ratio": 99.0,       # pre-release depth ceiling (>=99 = off)
+        "use_trend_filter": False,
     }
 
     def compute(self, fdf: pd.DataFrame) -> tuple[pd.Series, pd.Series, pd.DataFrame]:
@@ -67,9 +78,24 @@ class CompressionExpansion(Strategy):
         fdf["cx_lo"] = lo
         fdf["cx_streak"] = streak
         fdf["cx_ratio"] = (bb["upper"] - bb["lower"]) / kc_w.where(kc_w > 0)
+        # depth of the compression that armed this setup: the tightest BB/KC
+        # ratio over the same shifted window the armed streak looks at
+        fdf["cx_depth"] = (fdf["cx_ratio"].shift(1)
+                           .rolling(int(p["arm_grace_bars"])).min())
 
         long_mask = self._fresh(c > hi) & armed
         short_mask = self._fresh(c < lo) & armed
+        if float(p["vol_z_min"]) > 0.0:
+            vol_ok = fdf["vol_z"] >= float(p["vol_z_min"])
+            long_mask &= vol_ok
+            short_mask &= vol_ok
+        if float(p["max_ratio"]) < 99.0:
+            deep_ok = fdf["cx_depth"] <= float(p["max_ratio"])
+            long_mask &= deep_ok
+            short_mask &= deep_ok
+        if p["use_trend_filter"]:
+            long_mask &= c > fdf["ema_trend"]
+            short_mask &= c < fdf["ema_trend"]
         return long_mask, short_mask, fdf
 
     def _armed_at(self, fdf: pd.DataFrame, i: int) -> tuple[bool, float]:
@@ -128,6 +154,48 @@ class CompressionExpansion(Strategy):
              f"bars (best {_fx(best)}): nothing is compressed, a break here "
              "is ordinary churn"),
             value=best if math.isfinite(best) else None, threshold=float(min_bars)))
+
+        # (4) release-bar participation (only when the research gate is on).
+        vz_min = float(p["vol_z_min"])
+        if vz_min > 0.0:
+            vol_z = float(row["vol_z"])
+            ok = vol_z >= vz_min
+            checks.append(GateCheck(
+                "volume", "release participation", bool(ok),
+                (f"volume z-score {_fx(vol_z)} ≥ {_fx(vz_min)}: real "
+                 "participation behind the expansion" if ok else
+                 f"volume z-score {_fx(vol_z)} < {_fx(vz_min)}: the release "
+                 "lacks participation"),
+                value=vol_z if math.isfinite(vol_z) else None, threshold=vz_min))
+
+        # (5) squeeze depth (only when the research gate is on).
+        max_ratio = float(p["max_ratio"])
+        if max_ratio < 99.0:
+            depth = float(row["cx_depth"])
+            ok = depth <= max_ratio
+            checks.append(GateCheck(
+                "depth", "compression depth", bool(ok),
+                (f"tightest pre-release BB/KC ratio {_fx(depth)} ≤ "
+                 f"{_fx(max_ratio)}: a deep squeeze with stored energy" if ok
+                 else
+                 f"tightest pre-release BB/KC ratio {_fx(depth)} > "
+                 f"{_fx(max_ratio)}: a shallow squeeze — not the researched "
+                 "setup"),
+                value=depth if math.isfinite(depth) else None,
+                threshold=max_ratio))
+
+        # (6) trend alignment (only when the EMA-200 filter is on).
+        if p["use_trend_filter"]:
+            ema = float(row["ema_trend"])
+            aligned = (c > ema) if s == 1 else (c < ema)
+            rel = ">" if s == 1 else "<"
+            checks.append(GateCheck(
+                "trend", "EMA-200 alignment", bool(aligned),
+                (f"close {_fx(c)} {rel} EMA-200 {_fx(ema)}: the compression "
+                 "resolves with the primary trend" if aligned else
+                 f"close {_fx(c)} is on the wrong side of the EMA-200 "
+                 f"{_fx(ema)}: a counter-trend resolution"),
+                value=c, threshold=ema if math.isfinite(ema) else None))
         return checks
 
     def components(self, fdf: pd.DataFrame, i: int, direction: str) -> dict:

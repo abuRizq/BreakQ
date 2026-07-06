@@ -38,6 +38,9 @@ class TimeSeriesMomentum(Strategy):
         "adx_min": 20,
         "use_trend_filter": True,
         "er_n": 20,
+        # Round-1 research gate (10-family-research.md): path-efficiency floor
+        # on the move being ridden (0 = off, the registered ex-ante mask).
+        "er_min": 0.0,
     }
 
     def compute(self, fdf: pd.DataFrame) -> tuple[pd.Series, pd.Series, pd.DataFrame]:
@@ -56,6 +59,10 @@ class TimeSeriesMomentum(Strategy):
 
         long_mask = self._fresh(v >= thr) & adx_ok & trend_l
         short_mask = self._fresh(v <= -thr) & adx_ok & trend_s
+        if float(p["er_min"]) > 0.0:
+            er_ok = fdf["tm_er"] >= float(p["er_min"])
+            long_mask &= er_ok
+            short_mask &= er_ok
         return long_mask, short_mask, fdf
 
     def explain(self, fdf: pd.DataFrame, i: int, direction: str) -> list:
@@ -115,6 +122,21 @@ class TimeSeriesMomentum(Strategy):
                  f"close {_fx(c)} is on the wrong side of the EMA-200 "
                  f"{_fx(ema)}: fighting the primary trend"),
                 value=c, threshold=ema if math.isfinite(ema) else None))
+
+        # (5) path efficiency (only when the er_min research gate is on).
+        er_min = float(p["er_min"])
+        if er_min > 0.0:
+            er = float(row["tm_er"])
+            efficient = er >= er_min
+            checks.append(GateCheck(
+                "efficiency", "path efficiency", bool(efficient),
+                (f"{int(p['er_n'])}-bar efficiency ratio {_fx(er)} ≥ "
+                 f"{_fx(er_min)}: the move is a line, not a scribble"
+                 if efficient else
+                 f"{int(p['er_n'])}-bar efficiency ratio {_fx(er)} < "
+                 f"{_fx(er_min)}: choppy path — persistence without "
+                 "efficiency mean-reverts"),
+                value=er if math.isfinite(er) else None, threshold=er_min))
         return checks
 
     def components(self, fdf: pd.DataFrame, i: int, direction: str) -> dict:

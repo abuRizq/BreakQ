@@ -14,6 +14,14 @@ stamps (the provider's clock), so the logic stays strictly causal: bar *i*
 uses bars <= *i* only. If the data window opens mid-session, only that first
 partial session's range is affected — a window artifact, not a leak.
 
+Round-1 research gates (docs/portfolio-campaign/10-family-research.md, all
+opt-in — defaults leave the registered mask byte-for-byte unchanged):
+``min_range_atr``/``max_range_atr`` bound the opening range's width in ATRs
+(the trade-level autopsy showed the weekly edge concentrates in breaks of
+*wider* openings — the width-gate family with inverted sign vs the daily
+breakout's tight-base gate), and ``use_trend_filter`` requires EMA-200
+alignment (aligned breaks carried all of the cell's positive expectancy).
+
 Registered deviation (see the pre-registration document): the ex-ante spec's
 session-close time-stop is not expressible in the engine's exit vocabulary
 (stop / targets / trail); the fixed 2R target + tight stop bound the holding
@@ -44,6 +52,9 @@ class SessionORB(Strategy):
         "session": "week",       # "week" (24/7 assets) or "day" (session assets)
         "range_bars": 2,
         "vol_z_min": 0.5,
+        "min_range_atr": 0.0,    # opening-range width floor in ATRs (0 = off)
+        "max_range_atr": 99.0,   # opening-range width ceiling in ATRs (99 = off)
+        "use_trend_filter": False,
     }
 
     def __init__(self, params: dict | None = None):
@@ -80,10 +91,22 @@ class SessionORB(Strategy):
 
         fdf["so_hi"] = hi
         fdf["so_lo"] = lo
+        fdf["so_width_atr"] = (hi - lo) / fdf["atr"].where(fdf["atr"] > 0)
 
         vol_ok = fdf["vol_z"] >= float(p["vol_z_min"])
         long_mask = self._fresh(c > hi) & vol_ok
         short_mask = self._fresh(c < lo) & vol_ok
+        if float(p["min_range_atr"]) > 0.0:
+            wide_ok = fdf["so_width_atr"] >= float(p["min_range_atr"])
+            long_mask &= wide_ok
+            short_mask &= wide_ok
+        if float(p["max_range_atr"]) < 99.0:
+            narrow_ok = fdf["so_width_atr"] <= float(p["max_range_atr"])
+            long_mask &= narrow_ok
+            short_mask &= narrow_ok
+        if p["use_trend_filter"]:
+            long_mask &= c > fdf["ema_trend"]
+            short_mask &= c < fdf["ema_trend"]
         return long_mask, short_mask, fdf
 
     def explain(self, fdf: pd.DataFrame, i: int, direction: str) -> list:
@@ -141,6 +164,39 @@ class SessionORB(Strategy):
              f"volume z-score {_fx(vol_z)} < {_fx(vz_min)}: the break lacks "
              "participation"),
             value=vol_z if math.isfinite(vol_z) else None, threshold=vz_min))
+
+        # (5) opening-range width bounds (only when a bound is active).
+        w_lo, w_hi = float(p["min_range_atr"]), float(p["max_range_atr"])
+        if w_lo > 0.0 or w_hi < 99.0:
+            width = float(row["so_width_atr"])
+            ok = ((width >= w_lo) if w_lo > 0.0 else True) and \
+                 ((width <= w_hi) if w_hi < 99.0 else True)
+            band = (f"[{_fx(w_lo)}, {_fx(w_hi)}]" if w_lo > 0.0 and w_hi < 99.0
+                    else (f"≥ {_fx(w_lo)}" if w_lo > 0.0 else f"≤ {_fx(w_hi)}"))
+            checks.append(GateCheck(
+                "range_width", "opening-range width", bool(ok),
+                (f"the {unit}'s opening range spans {_fx(width)} ATR — inside "
+                 f"the {band} band where range breaks carry expectancy" if ok
+                 else
+                 f"the {unit}'s opening range spans {_fx(width)} ATR — outside "
+                 f"the {band} band; a break of this range is not the "
+                 "researched trade"),
+                value=width if math.isfinite(width) else None,
+                threshold=w_lo if w_lo > 0.0 else w_hi))
+
+        # (6) trend alignment (only when the EMA-200 filter is on).
+        if p["use_trend_filter"]:
+            ema = float(row["ema_trend"])
+            aligned = (c > ema) if s == 1 else (c < ema)
+            rel = ">" if s == 1 else "<"
+            checks.append(GateCheck(
+                "trend", "EMA-200 alignment", bool(aligned),
+                (f"close {_fx(c)} {rel} EMA-200 {_fx(ema)}: the range break "
+                 "resolves with the primary trend" if aligned else
+                 f"close {_fx(c)} is on the wrong side of the EMA-200 "
+                 f"{_fx(ema)}: a counter-trend range break — the side that "
+                 "bled in measurement"),
+                value=c, threshold=ema if math.isfinite(ema) else None))
         return checks
 
     def components(self, fdf: pd.DataFrame, i: int, direction: str) -> dict:
