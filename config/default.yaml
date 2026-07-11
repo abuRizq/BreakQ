@@ -130,181 +130,53 @@ score_weights:
   rs: 0.00
   news: 0.0                   # weight of the sentiment component; needs fundamentals.enabled
 
-# ── QSIM: Quantitative Stress-test & Structural Immunity Matrix ──────────────
-# An anti-overfitting firewall (run with `breakq qsim --config <this file>`).
-# Four engines re-run the SAME backtest pipeline under adversarial inputs and
-# emit a PASS / WARN / FAIL verdict; the overall is the worst of the four
-# (IMMUNE / CONDITIONAL / FRAGILE). Defaults below are conservative,
-# institutional-grade thresholds. See breakq/qsim/ and scripts/validate_qsim.py.
-qsim:
+# ── Validation Stack v2: the unified promotion gate ─────────────────────────
+# Run with `breakq validate --config <this file>`.  Eight evidence suites over
+# the production pipeline fold into one deterministic verdict (CERTIFIED /
+# APPROVED / PROVISIONAL / REJECTED / VETOED / INCONCLUSIVE).  Every threshold
+# lives under this block (single source of truth; `--set validation.x.y=v`
+# overrides any of them); the per-level budgets (quick / standard / deep)
+# scale SAMPLE COUNTS only, never the statistical method, so levels stay
+# comparable.  See breakq/application/validation/ for the full field
+# reference (breakq.shared.config.ValidationConfig) — only the most commonly
+# tuned knobs are spelled out here.
+validation:
   enabled: true
-  seed: 7                     # RNG seed -> perturbation + bootstrap are reproducible
-  fail_fast: false            # stop at the first FAIL instead of running every engine
-  # 1) Parameter Perturbation (the Fragility Scanner / lucky-cell detector):
-  #    jitter the *tuned* knobs +/- noise and prove the edge sits on a plateau,
-  #    not an over-fit needle. By default it probes only params explicitly set in
-  #    `strategies:` (the real curve-fit surface), excluding off-sentinels.
-  perturbation:
-    enabled: true
-    noise: 0.10              # +/- relative perturbation envelope per param
-    samples: 32             # joint Monte-Carlo perturbations of the knob vector
-    grid_points: 4          # per-parameter 1-D sensitivity scan points
-    metric: sharpe
-    min_pass_rate: 0.70     # >= this fraction of perturbations must stay profitable
-    min_median_ratio: 0.55  # median(perturbed metric) / baseline floor
-    max_cv: 0.60            # coefficient-of-variation cap (needle = high dispersion)
-    # params: [vol_z_min, ci_min]   # optional allow-list; [] = auto (all tuned knobs)
-  # 2) Walk-Forward Degradation (the Lookahead / overfit detector): slice history
-  #    into folds, evaluate IS vs the immediately-following OOS window, measure
-  #    Sharpe degradation + walk-forward efficiency (mean OOS / mean IS).
-  walkforward:
-    enabled: true
-    n_splits: 5             # sequential folds across the timeline
-    scheme: anchored        # anchored (expanding IS) | rolling (1:1 trailing IS)
-    metric: sharpe
-    min_wfe: 0.30           # walk-forward efficiency floor; below => FAIL
-    max_degradation: 0.75   # max mean fractional Sharpe drop IS->OOS before WARN
-    oos_sharpe_floor: 0.25  # OOS mean Sharpe hard floor (collapse => FAIL)
-    min_oos_trades: 5       # folds thinner than this are excluded as non-evaluable
-  # 3) Leave-One-Out Cross-Validation (the Asset-Bias Shield): re-run dropping
-  #    each asset; the alpha must survive every drop and not be hijacked by one.
-  leave_one_out:
-    enabled: true
-    max_pnl_share: 0.50     # max share of total positive PnL any single asset may own
-    min_remaining_pf: 1.0   # dropping any asset must leave PF >= this
-    require_profitable_without_any: true
-  # 4) Statistical Significance Gate (the Noise Filter): reject thin samples and
-  #    insignificant edges, at the portfolio AND per-leg level.
+  seed: 7                    # root seed; every stochastic recipe derives from it
+  level: standard            # quick | standard | deep (CLI --level overrides)
+  # suites: [significance, fitness, temporal, overfit, parameter, asset, execution, data]
+  execution:
+    n_jobs: 0                # 0 = auto (min(cpu-1, 8)); 1 = serial
+    backend: auto            # auto | loky | process | serial
   significance:
-    enabled: true
-    min_trades: 30          # hard floor on total trade count
-    min_trades_per_leg: 20  # hard floor per strategy leg (catches thin overlays)
-    alpha: 0.05             # significance level for the one-sided mean-R t-test
-    bootstrap: 2000         # bootstrap resamples for the mean-R CI (0 = off)
-
-# ── MOFP: Multi-Objective Fitness & Penalty Engine ──────────────────────────
-# The "Health Supervisor". Defends against Metric Tunnel Vision (Goodhart's Law):
-# maximizing one headline number while silently wrecking other pillars. Blends
-# GROWTH + CAPITAL-PROTECTION + OPERATIONAL-HEALTH into a 0-100 fitness score,
-# penalizes unbalanced trade-offs vs a baseline, and enforces absolute
-# kill-switches that zero the score regardless of PnL.  Run: `breakq fitness`
-# (add `--baseline other.yaml` to enable the trade-off veto).
-mofp:
-  enabled: true
-  healthy_floor: 70.0        # score >= this -> HEALTHY
-  acceptable_floor: 50.0     # score >= this -> ACCEPTABLE (else WEAK)
-  # Category weights (renormalized; need not sum to 1).
-  weights:
-    growth: 0.35
-    capital_protection: 0.35
-    operational_health: 0.30
-  # Saturating thresholds: a metric at/above target scores 1.0, at/below floor 0.0.
-  normalization:
-    cagr_floor: 0.0
-    cagr_target: 0.50
-    pf_floor: 1.0
-    pf_target: 2.0
-    w_cagr: 0.5
-    w_pf: 0.5
-    max_dd_good: 0.0          # 0% drawdown -> 1.0
-    max_dd_bad: 0.30          # 30% drawdown -> 0.0
-    dd_duration_good_frac: 0.0
-    dd_duration_bad_frac: 0.50   # 50%+ of history underwater -> 0.0
-    w_max_dd: 0.6
-    w_dd_duration: 0.4
-    win_rate_floor: 0.30
-    win_rate_target: 0.60
-    avg_r_floor: 0.0
-    avg_r_target: 0.50
-    trade_freq_floor: 4.0     # <4 trades/yr -> 0.0 (extreme inactivity)
-    trade_freq_target: 24.0
-    trade_freq_hyper: 1500.0  # above this, soft over-trading decay
-    w_win_rate: 0.34
-    w_avg_r: 0.33
-    w_trade_freq: 0.33
-  # Hard kill-switches: violating ANY one forces score 0 / NON_VIABLE.
-  kill_switch:
-    max_drawdown_limit: 0.40        # |max DD| > 40% -> ruin
-    win_rate_floor: 0.25            # win rate < 25% -> untradeable
-    concentration_limit: 0.70       # one asset > 70% of positive PnL -> toxic
-    min_assets_for_concentration: 3 # concentration gate needs a real universe
-    min_profit_factor: 1.0          # PF <= 1 (loses money) -> non-viable
-  # Trade-off degradation veto (only active with --baseline).
-  penalty:
-    max_dd_worsen_tol: 0.15         # relative deepening of |max DD| allowed
-    dd_duration_worsen_tol: 0.25
-    win_rate_drop_tol: 0.05         # absolute
-    avg_r_drop_tol: 0.10            # absolute R
-    profit_factor_drop_tol: 0.15    # relative
-    trade_collapse_tol: 0.40        # relative drop in trade count
-    concentration_rise_tol: 0.15    # absolute rise in top-asset PnL share
-    goodhart_amplifier: 1.5         # multiplier when a pillar degrades AND headline improves
-    reject_threshold: 0.35          # aggregate penalty -> REJECTED
-    w_max_dd: 1.0
-    w_dd_duration: 0.7
-    w_win_rate: 1.0
-    w_avg_r: 0.8
-    w_profit_factor: 1.0
-    w_trades: 0.7
-    w_concentration: 0.9
-
-# ── WFO-CV: Hybrid Cross-Validation & Temporal Isolation Engine ──────────────
-# The institutional temporal firewall, layered ABOVE a single backtest. Three
-# engines re-run the production pipeline on REAL data under adversarial temporal
-# fabricated prices) and fold into one deterministic 5-level verdict:
-# INSTITUTIONAL_GRADE / ROBUST / DEPLOYABLE / WEAK / OVERFIT.  Run: `breakq wfocv`
-# (the command auto-fetches enough history to honor the 24/6-month windows;
-# engines adapt downward if the universe is shorter).
-wfocv:
-  enabled: true
-  seed: 7                        # RNG seed -> CPCV path sampling is reproducible
-  institutional_floor: 80.0      # all-PASS & robustness index >= this -> INSTITUTIONAL_GRADE
-  robust_floor: 65.0             # all-PASS & index >= this -> ROBUST
-  deployable_floor: 50.0         # no-FAIL & index >= this -> DEPLOYABLE
-  overfit_ceiling: 35.0          # a FAIL with index below this -> OVERFIT (else WEAK)
-  # 1) Overlapping Walk-Forward Optimizer (the Temporal Validator): rolling/
-  #    expanding 24m->6m train->OOS folds advanced 6m at a time; the edge must
-  #    keep positive expectancy across sequential, unseen phases.
-  walkforward:
-    enabled: true
-    train_months: 24.0           # in-sample window length
-    test_months: 6.0             # out-of-sample window length
-    step_months: 6.0             # advance per fold (overlap = train - step)
-    scheme: rolling              # rolling (fixed train) | anchored (expanding train)
-    metric: sharpe
-    min_oos_expectancy: 0.0      # mean OOS avg-R must strictly exceed this
-    min_positive_fraction: 0.60  # >= this share of OOS folds must be net-positive
-    min_wfe: 0.30                # walk-forward efficiency floor = mean(OOS)/mean(IS)
-    oos_sharpe_floor: 0.0        # mean OOS metric hard floor (collapse => FAIL)
-    max_degradation: 0.75        # max mean fractional IS->OOS drop before WARN
-    min_oos_trades: 5            # OOS folds thinner than this are non-evaluable
-  # 2) Purged K-Fold CV & Bias Audit: purged/embargoed OOS folds + the
-  #    Probabilistic & Deflated Sharpe Ratio (sample-length, tail-shape and
-  #    multiple-testing haircuts). DSR below floor = over-fit signature => FAIL.
-  purged_cv:
-    enabled: true
-    n_folds: 6
-    embargo_frac: 0.01           # leakage gap trimmed at each fold seam
-    purge_bars: 0                # extra bars per fold edge (0 => warmup-driven)
-    n_trials: 0                  # DSR multiple-testing trials = how many CONFIGS were searched
-                                 # (0 => stable default ~20, NOT n_folds; set to your real
-                                 # config-search count for a calibrated over-fit haircut)
-    min_psr: 0.90                # Probabilistic Sharpe floor P[SR>0]
-    min_dsr: 0.50                # Deflated Sharpe floor (multiple-testing-adjusted) => FAIL below
-    min_positive_fraction: 0.55
-    metric: sharpe
-  # 3) Combinatorial Purged CV (the Path Simulator): recombine purged real OOS
-  #    blocks into hundreds-to-thousands of synthetic trajectories; the OOS
-  #    Sharpe/Max-DD *distribution* proves the alpha is path-robust, not luck.
-  cpcv:
-    enabled: true
-    n_groups: 12                 # N contiguous purged real blocks (C(12,6)=924 paths)
-    test_groups: 6               # k blocks recombined per synthetic path
-    embargo_frac: 0.01
-    purge_bars: 0
-    max_paths: 5000              # hard cap on enumerated/sampled paths
-    target_paths: 1000           # top up with seeded block-bootstrap to reach this
-    min_group_bars: 0            # min bars/block (0 => warmup_bars + 60); N shrinks if short
-    min_profitable_fraction: 0.60  # >= this share of paths net-positive => robust
-    min_median_sharpe: 0.30      # median path Sharpe floor (collapse => FAIL)
-    drawdown_ruin: 0.40          # 5th-pctile path Max-DD worse than this => tail-risk FAIL
+    min_trades: 30           # below this the suite is INCONCLUSIVE, not judged
+    psr_pass: 0.95           # HAC-adjusted Probabilistic Sharpe floor
+    dsr_pass: 0.50           # Deflated Sharpe floor (n_trials-aware)
+    n_trials: 0              # declared search breadth (0 => auto from the
+                             # optimizer ledger / grid size)
+  temporal:
+    train_months: 24.0       # purged walk-forward geometry
+    test_months: 6.0
+    step_months: 6.0
+    min_positive_fraction: 0.60
+  overfit:
+    test_groups: 4           # k blocks per CPCV path => C(N, k) trajectories
+    min_profitable_fraction: 0.60
+    perm_alpha_pass: 0.05    # Monte-Carlo permutation p-value gate
+    pbo_fail: 0.50           # grid mode: PBO above this fails the search
+  parameter:
+    box_rel: 0.20            # +/- box around every explicitly tuned parameter
+    plateau_floor: 0.60      # neighborhood-mean / baseline metric floor
+  asset:
+    max_pnl_share: 0.50      # one asset may own at most this share of profits
+    hhi_fail: 0.50           # positive-PnL Herfindahl hard ceiling
+  execution_stress:
+    friction_multipliers: [1.5, 2.0, 3.0]
+    survive_multiplier: 2.0  # the edge must stay net-positive at this multiple
+  data_stress:
+    noise_frac: 0.25         # OHLC jitter amplitude (fraction of bar range)
+    min_sharpe_retention_pass: 0.50
+  verdict:
+    certified_floor: 80.0    # composite score floors for the verdict bands
+    approved_floor: 65.0
+    provisional_floor: 50.0

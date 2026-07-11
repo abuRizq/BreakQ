@@ -1,32 +1,26 @@
 #!/usr/bin/env python
-"""Driver for the quant-robustness-judge skill — the FINAL certification gate.
+"""Driver for the quant-robustness-judge skill — the final certification gate.
 
-Submits a fully-tuned candidate to the **complete Robustness Framework** (QSIM +
-MOFP + WFO-CV, including combinatorial purged CV / path simulation) and returns
-the single folded verdict as JSON, with the path to the written certification
-artifacts (the machine "tearsheet" + the human committee memo).
+Submits one tuned strategy/config to the FULL Validation Stack v2
+(``breakq validate --level deep``: all eight suites — significance with
+HAC-adjusted PSR/DSR, purged walk-forward + regimes, canonical CPCV +
+~1000 Monte-Carlo permutations + random-entry nulls, Sobol parameter
+plateaus, leave-k-out assets, friction/capacity stress, data stress,
+holistic fitness with kill-switches) and returns the folded verdict plus
+artifact paths as JSON.
 
-This is the *last* stage of the closed-loop optimizer. It is the most expensive
-gate, so it should only ever be run on the **best surviving candidate** — the one
-that already cleared quant-micro-validator — not on every trial.
-
-It shells out to the production CLI:
-
-    python -m breakq robustness --json --set p=v ...   [--protocols ...] [--quick]
+Run ONLY on the best survivor of quant-micro-validator — the deep level runs
+on the order of a thousand backtests (kernel-parallel; expect minutes).
 
 Usage (run from the repo root, D:\\projects\\BreakQ):
 
-    # Certify the best surviving candidate on the production config
     python .claude/skills/quant-robustness-judge/driver.py \
         --config config/backtest-fundamentals.yaml \
-        --set strategies.breakout.lookback=30 --set risk.stop_atr_mult=1.5
+        --set strategies.breakout.lookback=30
 
-    # Faster pass (reduced budget) while iterating; drop --quick for the real run
+    # Faster preliminary certification
     python .claude/skills/quant-robustness-judge/driver.py \
-        --config config/candidate.yaml --quick
-
-    # Offline smoke test
-    python .claude/skills/quant-robustness-judge/driver.py --bars 3000 --quick
+        --config config/candidate.yaml --level standard
 """
 from __future__ import annotations
 
@@ -38,107 +32,105 @@ from pathlib import Path
 
 if sys.stdout and hasattr(sys.stdout, "reconfigure"):
     try:
-        sys.stdout.reconfigure(encoding="utf-8", errors="replace")  # Windows console
+        sys.stdout.reconfigure(encoding="utf-8", errors="replace")
     except Exception:
         pass
 
-ROOT = Path(__file__).resolve().parents[3]   # repo root (…/BreakQ)
+ROOT = Path(__file__).resolve().parents[3]
 
-# Verdicts that clear the bar for (paper) deployment.
-_DEPLOYABLE = ("CERTIFIED", "ROBUST", "CONDITIONAL")
-
-
-def run_robustness(flags: list[str]) -> dict:
-    cmd = [sys.executable, "-m", "breakq", "robustness", "--json", *flags]
-    proc = subprocess.run(cmd, cwd=str(ROOT), capture_output=True, text=True,
-                          encoding="utf-8", errors="replace")
-    out = (proc.stdout or "").strip()
-    if not out:
-        return {"verdict": "ERROR", "passed": False,
-                "error": f"no JSON on stdout (exit {proc.returncode}); "
-                         f"stderr tail: {(proc.stderr or '')[-400:]}"}
-    try:
-        return json.loads(out)
-    except json.JSONDecodeError as exc:
-        return {"verdict": "ERROR", "passed": False,
-                "error": f"unparseable stdout ({exc}); head: {out[:200]}"}
+_DEPLOYABLE = ("CERTIFIED", "APPROVED")
 
 
-def resolve_artifact(workspace: str | None, artifacts: dict, tier: str, key: str):
-    """Join a run-root-relative artifact path onto the workspace root (posix-ish)."""
-    if not workspace:
-        return None
-    rel = ((artifacts or {}).get(tier) or {}).get(key)
-    if not rel:
-        return None
-    return str(Path(workspace) / rel)
+def resolve_artifact(env: dict, tier: str, key: str) -> str | None:
+    ws = env.get("workspace")
+    rel = ((env.get("artifacts") or {}).get(tier) or {}).get(key)
+    if ws and rel:
+        return str(Path(ws) / rel)
+    return None
 
 
 def main() -> int:
     p = argparse.ArgumentParser(
         prog="quant-robustness-judge",
-        description="Full Robustness Framework certification; JSON verdict + artifact paths.")
-    p.add_argument("--set", action="append", default=[], metavar="KEY=VALUE",
-                   help="final tuned parameter override (repeatable)")
-    p.add_argument("--config", help="base YAML config (default: offline synthetic)")
+        description="Full Validation Stack v2 certification; returns the "
+                    "folded verdict + artifact paths as JSON.")
+    p.add_argument("--set", action="append", metavar="KEY=VALUE",
+                   help="parameter override (repeatable)")
+    p.add_argument("--config", help="YAML config (default: offline synthetic)")
     p.add_argument("--bars", type=int, help="history length in bars")
-    p.add_argument("--quick", action="store_true",
-                   help="reduced validation budget (faster; not for the final run)")
-    p.add_argument("--protocols", help="subset to run, e.g. qsim,mofp,wfocv")
+    p.add_argument("--level", choices=["quick", "standard", "deep"],
+                   default="deep", help="validation effort (default deep)")
+    p.add_argument("--suites", help="optional suite subset (default: all eight)")
     args, extra = p.parse_known_args()
 
-    flags = list(extra)
+    cmd = [sys.executable, "-m", "breakq", "validate", "--json",
+           "--level", args.level]
+    if args.suites:
+        cmd += ["--suites", args.suites]
+    for s in args.set or []:
+        cmd += ["--set", s]
     if args.config:
-        flags += ["--config", args.config]
+        cmd += ["--config", args.config]
     elif "--provider" not in extra:
-        flags += ["--provider", "synthetic", "--symbols", "ALPHA,BETA"]
+        cmd += ["--provider", "synthetic", "--symbols", "ALPHA,BETA"]
     if args.bars is not None:
-        flags += ["--bars", str(args.bars)]
-    if args.quick:
-        flags.append("--quick")
-    if args.protocols:
-        flags += ["--protocols", args.protocols]
-    for s in args.set:
-        flags += ["--set", s]
+        cmd += ["--bars", str(args.bars)]
+    cmd += extra
 
-    print("[robustness-judge] running the full Robustness Framework "
-          "(QSIM + MOFP + WFO-CV); this may take several minutes...", file=sys.stderr, flush=True)
-    env = run_robustness(flags)
-
-    if env.get("verdict") == "ERROR":
-        print(json.dumps({
-            "schema": "quant-robustness-judge/1",
-            "verdict": "ERROR", "certified": False, "deployable": False,
-            "error": env.get("error"),
-        }, indent=2))
+    print(f"[robustness-judge] running the full validation stack "
+          f"({args.level}); this executes many backtests...",
+          file=sys.stderr, flush=True)
+    proc = subprocess.run(cmd, cwd=str(ROOT), capture_output=True, text=True,
+                          encoding="utf-8", errors="replace")
+    out = (proc.stdout or "").strip()
+    if not out:
+        print(json.dumps({"schema": "quant-robustness-judge/2",
+                          "verdict": "ERROR",
+                          "error": f"no JSON on stdout (exit {proc.returncode}); "
+                                   f"stderr tail: {(proc.stderr or '')[-400:]}"},
+                         indent=2))
+        return 1
+    try:
+        env = json.loads(out)
+    except json.JSONDecodeError as exc:
+        print(json.dumps({"schema": "quant-robustness-judge/2",
+                          "verdict": "ERROR",
+                          "error": f"unparseable stdout ({exc})"}, indent=2))
         return 1
 
-    fb = env.get("feedback") or {}
-    final = fb.get("final_verdict") or env.get("verdict")
-    workspace = env.get("workspace")
-    artifacts = env.get("artifacts") or {}
-
+    verdict = env.get("verdict", "ERROR")
+    suites = {name: {"verdict": s.get("verdict"), "score": s.get("score")}
+              for name, s in (env.get("suites") or {}).items()}
     result = {
-        "schema": "quant-robustness-judge/1",
-        "verdict": final,                       # CERTIFIED/ROBUST/CONDITIONAL/FRAGILE/NON_VIABLE/INCONCLUSIVE
-        "certified": final == "CERTIFIED",
-        "deployable": final in _DEPLOYABLE,
-        "robustness_index": fb.get("robustness_index"),
-        "gates": fb.get("gates", []),
-        "reasons": fb.get("reasons", []),
-        "params": dict(s.split("=", 1) for s in args.set if "=" in s),
-        "workspace": workspace,
-        # The machine "tearsheet" = the full folded certification (every protocol's
-        # granular to_dict). The human committee memo is the narrative review.
-        "tearsheet": resolve_artifact(workspace, artifacts, "machine", "robustness"),
-        "report": resolve_artifact(workspace, artifacts, "human", "report"),
-        "note": ("CERTIFIED/ROBUST/CONDITIONAL clear the deployment bar; "
-                 "FRAGILE/NON_VIABLE/INCONCLUSIVE do not. For the full inline-SVG "
-                 "HTML tear-sheet, run `breakq wfocv` on the same params "
-                 "(human/tearsheet.html)."),
+        "schema": "quant-robustness-judge/2",
+        "verdict": verdict,       # CERTIFIED | APPROVED | PROVISIONAL |
+                                  # REJECTED | VETOED | INCONCLUSIVE | ERROR
+        "certified": verdict == "CERTIFIED",
+        "deployable": verdict in _DEPLOYABLE,
+        "score": env.get("score"),
+        "level": env.get("level"),
+        "suites": suites,
+        "kill_switches": env.get("kill_switches", []),
+        "failures": [f"{f['suite']}/{f['gate']}: {f['message']}"
+                     for f in env.get("failures", [])],
+        "suggestions": env.get("suggestions", []),
+        "n_trials": env.get("n_trials"),
+        "params": dict(kv.split("=", 1) for kv in (args.set or []) if "=" in kv),
+        "machine_report": resolve_artifact(env, "machine", "validation"),
+        "tearsheet": resolve_artifact(env, "human", "tearsheet"),
+        "report": resolve_artifact(env, "human", "report"),
+        "workspace": env.get("workspace"),
+        "exit_code": env.get("exit_code"),
+        "note": ("CERTIFIED/APPROVED = deployable (exit 0); PROVISIONAL = "
+                 "deployable only with explicit sign-off (exit 2); "
+                 "REJECTED/VETOED = do not deploy (exit 1); INCONCLUSIVE = "
+                 "insufficient evidence (exit 3)."),
     }
+    if verdict == "ERROR":
+        result["error"] = env.get("error")
     print(json.dumps(result, indent=2, default=str))
-    return 0 if result["deployable"] else 1
+    code = env.get("exit_code")
+    return int(code) if isinstance(code, int) else 1
 
 
 if __name__ == "__main__":

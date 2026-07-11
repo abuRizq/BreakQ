@@ -3,6 +3,9 @@ pandas>=2.1
 requests>=2.31
 PyYAML>=6.0
 rich>=13.0
+scipy>=1.11
+statsmodels>=0.14
+joblib>=1.3
 pytest>=7.4
 # FTMO / MetaTrader 5 live venue (Windows-only; optional — only needed for
 # `breakq live --config config/ftmo-live.yaml` against an MT5 broker).

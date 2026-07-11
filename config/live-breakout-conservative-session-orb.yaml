@@ -1,0 +1,206 @@
+# ════════════════════════════════════════════════════════════════════════════
+# live-breakout-conservative-session-orb.yaml — the WEEKLY SESSION-ORB book on
+# the conservative binance-futures basis: the Family-E weekly opening-range
+# breakout (validated as the v2 book's risk-capped second leg) developed as a
+# STANDALONE sibling of live-breakout-conservative.yaml.  Same venue (USD-M
+# perpetual sim, 2x), same 13-major universe, same TP1-banking exit family,
+# same conservative envelope (worst-window maxDD ≈ −19%) — a different,
+# session-anchored entry mechanism.
+#
+# Usage:
+#   breakq backtest --config config/live-breakout-conservative-session-orb.yaml
+#   breakq qsim     --config config/live-breakout-conservative-session-orb.yaml
+#   breakq robustness --config config/live-breakout-conservative-session-orb.yaml
+#
+# ── Derivation (developed + validated 2026-07-10; ~13 selection trials on this
+#    arena, cumulative Family-E n_trials 115 fed to the DSR) ──
+# 1. MERGE TRAP FIXED: `strategies:` deep-merges over defaults, so a config that
+#    lists only session_orb silently ALSO runs a default-param breakout leg.
+#    breakout is now explicitly disabled; this file is session_orb-only.
+# 2. SCORE GATE OFF (min_score 55 → 0): the breakout book's weights put 0.40 on
+#    structure = range TIGHTNESS, but the Family-E trade autopsy falsified that
+#    sign for a weekly range (wider openings pay). Gating at 55 with those
+#    weights adversely selected: dropping the gate improved CAGR (52.9→59.1% at
+#    r.015), Sharpe, maxDD and Calmar at once. The leg is mask-gated, exactly
+#    as Family E was validated in the v2 book.
+# 3. MASK CELL = the campaign plateau, re-ranked OOS on THIS arena (wfo-explorer,
+#    vz {1.5,2.0} × rb {3,4}, 8 folds each): rb4 dominates rb3; vz2.0/rb4 is
+#    OOS-best (OOS Sharpe 1.48, WFE 0.87, 88% folds+, +0.350R, INSTITUTIONAL-
+#    GRADE 91.9) — the SAME cell the campaign validated on the FTMO-hybrid
+#    arena. Cross-arena agreement, no new mask mining.
+# 4. EXITS: the registered fixed-2R end lifts CAGR to 78% but at Sharpe 1.58 /
+#    maxDD −28% — the wrong shape for this family. The conservative book's
+#    TP1-banking structure (stop 2.0 / TP1 50% @2R + BE / 3.5R / 5R, trail 2.5)
+#    ties the E-group let-run (2R/4R) and is kept for family consistency.
+# 5. SCORE WEIGHTS RE-BASED for the ORB mechanism: even at min_score 0 the
+#    engine admits same-bar signals BEST-SCORE-FIRST when slots/heat are
+#    contested, and the breakout weights prioritized exactly the trades the
+#    autopsy says are worse. structure (tightness) zeroed; volume/quality/trend
+#    carry. Identical 617 trades, strictly better ordering: Sharpe 1.74→1.78,
+#    Calmar 2.71→2.77, CAGR +1.2pts, same maxDD.
+# 6. RISK DIAL fitted to the sibling's envelope: r 0.015 ran maxDD −22.0%;
+#    scale-invariance holds (Sharpe/PF flat-to-better as r falls), so the dial
+#    is a pure scale-down. r 0.013 / heat 0.0433 (the sibling's 3.33 heat/r
+#    ratio) lands the binding drawdown on the −19% envelope at the most return.
+#
+# ── Validated performance (binance_futures 4h, 13 majors, 2x lev, full history
+#    2020-08 → 2026-07, swap-free perp venue w/ funding + TCA) ──
+#   CAGR 53.5% · Sharpe 1.78 · Sortino 2.13 · maxDD −19.3% · Calmar 2.77
+#   PF 1.52 · 617 trades (~104/yr) · win 44.4% · avg +0.356R
+#   per year: 2020 +16.2% / 2021 +33.6% / 2022 +84.4% / 2023 +87.1% (binding
+#   DD −19.3%) / 2024 +20.3% (weakest, Sharpe 0.84) / 2025 +69.8% / 2026 +16.8%
+#   — every calendar year net-positive; shorts carry more than longs (PF 1.66
+#   vs 1.41, the autopsy's aligned-shorts finding); BTC owns 23% of positive
+#   PnL (no concentration flag).
+# ── Validation verdicts (2026-07-10) ──
+#   * wfo-explorer: INSTITUTIONAL_GRADE 91.9 (WFE 0.87, 88% folds+, 8 folds)
+#   * micro-validator: PASS — QSIM IMMUNE 0.938, MOFP ACCEPTABLE (B, 67.6)
+#   * Robustness Framework (FULL budget, honest n_trials 115): **CERTIFIED
+#     83.14** — QSIM IMMUNE 92.3 + MOFP ACCEPTABLE 65.8 (B) + WFO-CV
+#     INSTITUTIONAL_GRADE 91.1; every gate PASS (runs/20260710T095642Z).
+#
+# ── Caveats (read before deploying) ──
+#   * NOT an FTMO-line book: worst calendar day −7.05% (2024-12-09) breaches a
+#     5%-of-initial daily line. For prop-firm deployment use the ftmo-* books.
+#   * Family E's single-shot holdout (2025-07→2026-07) formally FAILED its
+#     ratio floors in the campaign (weak-year shape) → the family carries a
+#     demo-soak gate; this file's full-history numbers INCLUDE that window
+#     in-sample (no pristine holdout remains for this family).
+#   * Weekly ORB fires at most once per symbol/week/direction — expect long
+#     idle stretches vs the breakout sibling; frequency is comparable (~104/yr
+#     vs ~100/yr) only because the universe is 13 symbols wide.
+# ════════════════════════════════════════════════════════════════════════════
+
+risk:
+  # ── Exit structure (the conservative book's TP1-banking family, kept) ──
+  # Measured against the registered alternatives on this arena: fixed-2R gives
+  # more CAGR at materially worse Sharpe/DD; the E-group 2R/4R let-run ties.
+  stop_atr_mult: 2.0
+  target_r_multiples: [2.0, 3.5, 5.0]
+
+  # ── Bet size: fitted to the conservative envelope (see header §6) ──
+  # r 0.015 → maxDD −22.0%; r 0.013 → −19.3% (the sibling's envelope) at
+  # CAGR 53.5%. Quality is scale-invariant to this dial — resize freely, the
+  # heat cap below is the true total-risk governor.
+  risk_per_trade: 0.013
+  max_position_pct: 1.00
+  max_open_positions: 6
+  # Score gate OFF: the leg is mask-gated (vol_z ≥ 2.0 + EMA-200 alignment +
+  # fresh weekly-range break). See header §2 — a 55 gate with tightness-scoring
+  # weights adversely selects weekly-ORB trades.
+  min_score: 0.0
+  allow_short: true
+
+  # ── Correlation-aware portfolio heat governor ──
+  # Same 3.33 heat/r ratio as the certified siblings, scaled to r 0.013.
+  max_portfolio_heat: 0.0433
+  corr_lookback: 30
+  corr_floor: 0.0
+  heat_brake_loss: 0.065        # ~5 trades' risk, scaled with the dial
+  heat_brake_lookback: 42
+
+  auto_withdraw:
+    enabled: false
+    base_capital: 100000.0
+
+execution:
+  slippage_bps: 5.0
+  commission_bps: 4.0            # USD-M perp taker fee ~0.04%
+  tp1_fraction: 0.5
+  breakeven_after_tp1: true
+  trail_atr_mult: 2.5            # chandelier trail on the runner after TP1
+  exit_at_final_target: true
+  tca:
+    enabled: true
+    gamma_constant: 0.2
+    vol_ratio_cap: 3.0
+    simulated_capital: 0.0
+    max_participation_rate: 0.10
+    maker_spread_bps: 1.0
+    taker_spread_bps: 5.0
+    gap_multiplier: 2.0
+  # ── Perpetual-futures / margin model ──
+  futures:
+    enabled: true
+    leverage: 2.0
+    maintenance_margin_rate: 0.005
+    funding_rate: 0.0001         # ~0.01%/8h typical contango carry
+    funding_interval_hours: 8.0
+    liquidation_fee_rate: 0.0125
+
+scan:
+  provider: binance_futures      # Binance USD-M perpetual klines (fapi)
+  symbols: [BTCUSDT, ETHUSDT, SOLUSDT, BNBUSDT, ADAUSDT, DOGEUSDT, AVAXUSDT, LINKUSDT, DOTUSDT, NEARUSDT, SUIUSDT, FETUSDT, INJUSDT]
+  timeframe: 4h
+  lookback_bars: 420
+
+backtest:
+  initial_equity: 100000.0
+  bars: 13000
+  warmup_bars: 210
+  # Pinned: (a) the certified numbers are reproduced exactly; (b) an end-only
+  # binance fetch inside wfocv/explorer silently truncates to 1000 bars and
+  # starves every fold — the start date defeats that trap.
+  start_date: "2020-08-01"
+
+paths:
+  db_path: data/breakq.db
+  runs_dir: runs
+  sessions_dir: sessions
+  jsonl_path: sessions/signals.jsonl
+  cache_dir: .cache
+  output_dir: output
+
+alerts:
+  console: true
+  jsonl: false
+
+ledger:
+  enabled: true
+  path_template: "sessions/{mode}/ledger_{date}.jsonl"
+  buffer_size: 50
+  include_vetoed: true
+  compress_on_close: false
+
+fundamentals:
+  enabled: false
+  news_provider: file
+  news_file: data/real_news.jsonl
+  calendar_file: config/historical-calendar.yaml
+  sentiment_veto: 0.5
+  sentiment_lookback_hours: 24.0
+  sentiment_half_life_hours: 6.0
+  blackout_pre_hours: 12.0
+  blackout_post_hours: 2.0
+  min_impact: high
+  cache_ttl_seconds: 300
+
+# ── Strategy: session_orb ONLY (Family-E weekly opening-range breakout) ──
+# CRITICAL: breakout must be EXPLICITLY disabled — `strategies:` deep-merges
+# over defaults, where breakout ships enabled. Omitting the block runs a
+# hidden default-param breakout leg alongside this one.
+strategies:
+  breakout:
+    enabled: false
+  session_orb:
+    enabled: true
+    session: week          # ISO-week opening range (24/7 crypto's only seam)
+    range_bars: 4          # first 16h of the week; also skips the measured
+                           # early-week bleed (week-bars 1–5 are negative)
+    vol_z_min: 2.0         # the autopsy threshold: only vol_z ≥ 2.0 carries
+    use_trend_filter: true # EMA-200 alignment — aligned breaks own the edge
+
+# ── Score weights re-based for the ORB mechanism (header §5) ──
+# Even with min_score 0, same-bar signals are admitted best-score-first when
+# slots/heat are contested. structure = range TIGHTNESS is anti-predictive for
+# a weekly range (the autopsy's inverted-width finding) and is zeroed; volume
+# (the strongest confirmed axis), a decisive-but-not-overextended break
+# (quality), and trend distance carry the ordering.
+score_weights:
+  trend: 0.25
+  velocity: 0.15
+  volume: 0.35
+  quality: 0.25
+  structure: 0.00
+  rs: 0.00
+  news: 0.00

@@ -47,6 +47,36 @@ breakq paper --config config/paper-demo.yaml
 
 `python -m breakq ...` works identically without installing the entry point.
 
+## Validation Stack v2 — the promotion gate
+
+No strategy or parameter change ships on a backtest alone. `breakq validate`
+runs **eight evidence suites** over the exact production pipeline and folds
+them into one deterministic verdict (CERTIFIED / APPROVED / PROVISIONAL /
+REJECTED / VETOED / INCONCLUSIVE) with machine-checkable, gate-level
+provenance:
+
+| suite | question it answers |
+|---|---|
+| significance | distinguishable from noise? (PSR/DSR on HAC-adjusted errors, minTRL, real search-breadth trial counts) |
+| temporal | generalizes forward? (purged walk-forward, paired fold statistics, regime breakdown) |
+| overfit | selection bias / path luck? (canonical CPCV, Monte-Carlo permutation tests, random-entry nulls) |
+| parameter | plateau or lucky needle? (Sobol sampling, response surfaces) |
+| asset | one lucky market? (leave-k-out, concentration) |
+| execution | survives 2-3x frictions and size? (cost stress, TCA capacity curve) |
+| data | survives noisy / gappy data? |
+| fitness | holistically healthy? (balanced score, kill-switches, Goodhart veto) |
+
+```powershell
+breakq validate --config config/backtest-fundamentals.yaml                 # standard battery
+breakq validate --config ... --level deep                                  # full certification (1000+ parallel backtests)
+breakq validate --config ... --grid strategies.breakout.lookback=15,20,25  # was the SEARCH itself real? (PBO / Reality Check / SPA)
+```
+
+Sampling budgets scale with `--level quick|standard|deep`; the statistics
+never change with the speed flag. Every run writes a self-contained workspace
+(`runs/<id>/`) with machine JSON, an agent summary, a committee memo and an
+HTML tearsheet built from the *real* distributions.
+
 ## Strategies (the math)
 
 All indicators are implemented from scratch in vectorized numpy/pandas

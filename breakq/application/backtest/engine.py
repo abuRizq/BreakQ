@@ -154,9 +154,14 @@ class Backtester:
                         total += 1
         return events, total
 
-    def run(self, data: dict[str, pd.DataFrame], timeframe: str) -> BacktestResult:
+    def run(self, data: dict[str, pd.DataFrame], timeframe: str, *,
+            assume_enriched: bool = False) -> BacktestResult:
         cfg = self.cfg
-        frames = {sym: enrich(df) for sym, df in data.items()}
+        # assume_enriched: the caller already ran enrich() (e.g. the validation
+        # kernel's enrich-once frame cache) and hands frames it OWNS — the engine
+        # may mutate them (strategies add their prefixed columns in place).  The
+        # default path is byte-for-byte the legacy behavior.
+        frames = dict(data) if assume_enriched else {sym: enrich(df) for sym, df in data.items()}
 
         # ── Date-range slicing ────────────────────────────────────────────────
         # Apply start_date / end_date if configured.  The data layer may have
