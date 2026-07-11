@@ -140,7 +140,7 @@ scan:
   lookback_bars: 420
 
 backtest:
-  initial_equity: 100000.0
+  initial_equity: 8100.0
   # Default to the FULL futures history (~2020-08 onward), the window where the
   # edge is certified QSIM-IMMUNE 0.966 with robust walk-forward margin (WFE 1.01).
   # The provider caps to whatever klines are cached.  Override with --bars 3000

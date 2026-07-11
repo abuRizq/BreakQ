@@ -1,0 +1,222 @@
+# ════════════════════════════════════════════════════════════════════════════
+# live-breakout-aggressive-session-orb.yaml — the MAX-GROWTH weekly session-ORB
+# book (2026-07-11): the SAME certified Family-E mask as the conservative
+# sibling (live-breakout-conservative-session-orb.yaml — rb 4 / vol_z 2.0 /
+# EMA-200, min_score 0, ORB-rebased score weights), re-shaped for growth-per-
+# drawdown and sized to the CAGR-90 mandate.  Signals are byte-identical to
+# the certified E leg; every delta vs the CERTIFIED 83.1 sibling lives in the
+# registered exit/risk vocabulary (exit ladder, trail, slots, risk dial).
+#
+# Usage:
+#   breakq backtest --config config/live-breakout-aggressive-session-orb.yaml
+#   breakq validate --config config/live-breakout-aggressive-session-orb.yaml --level deep
+#
+# ── Derivation (2026-07-11 CAGR-90 campaign; every trial in
+#    runs/optimizer/ledger.jsonl under campaign "session-orb-cagr90") ──
+# 1. THE PURE DIAL CANNOT REACH 90: on the conservative TP1-banking shape the
+#    frontier runs r 0.022 → 81.4% CAGR at −36.7% DD and r 0.025 → 88.3% at
+#    −42.5% — through the 40%-maxDD kill-switch before reaching 90.  The
+#    mandate therefore required a shape with more growth per unit of drawdown,
+#    not more leverage on the old shape.
+# 2. EXIT RE-SHAPE (measured at the sibling's r 0.013): the let-run family —
+#    tp1_fraction 0 (first target = breakeven trigger only), targets 3/5/8R,
+#    chandelier trail — dominates the TP1-banking shape on THIS strategy:
+#    Calmar 3.47 vs 2.77 at CAGR 73.7% vs 53.5%, PF 1.74 vs 1.52.  A weekly
+#    opening-range break that works keeps trending for days; banking half at
+#    2R was giving the runner away.  Trail 3.5 > 3.0 (78.0%/1.71/−22.8%);
+#    the 3.0–3.5 trail x 2.5–8R-target neighborhood is a broad plateau
+#    (Calmar 2.9–3.5 everywhere), not a needle.  The breakeven ratchet is
+#    inert here (identical results without it) and kept for family form.
+# 3. SLOTS 8: weekly ORB signals cluster at the week-open seam; 6 slots
+#    truncated the cross-section while the heat governor (the true total-risk
+#    cap) still had room.  8 slots at the same heat: +5.8 CAGR pts AND +0.05
+#    Sharpe AND equal DD (93.6%/1.70/−26.5% vs 87.8%/1.65/−26.5% at r 0.0155).
+#    Slots 10 adds nothing (the heat cap binds first).
+# 4. HEAT RATIO CONFIRMED AT 3.33x r (0.05): ratio 3.7 collapses the book
+#    (−33.6% DD, Sharpe 1.51 — the correlated week-open cluster runs loose);
+#    2.5–3.0x trims DD but costs more CAGR than it saves.  heat_brake_loss
+#    stays ~5 trades' risk (0.075).
+# 5. RISK DIAL r 0.015 on the composed shape: the r 0.0145–0.0165 band is
+#    quality-flat (Sharpe 1.71→1.67); 0.015 clears the mandate with buffer
+#    (92.1%) instead of sitting on the line (0.0145 → 90.6%).
+# 6. MASK UNCHANGED — THE GRID SAID NO: a 9-cell vol_z {1.75,2.0,2.25} x
+#    rb {3,4,5} search through `breakq validate --grid` (quick, 8 purged
+#    blocks) found every cell individually significant (RC/SPA p 0.002, 9/9
+#    FDR survivors — the family edge is real everywhere) but PBO 0.586 FAIL:
+#    in-grid ranking does not generalize, so the in-grid winner (vz 2.25) is
+#    NOT promotable and the certified cell is kept.  No new mask mining.
+#
+# ── Measured performance (binance_futures 4h, 13 majors, 2x lev, futures sim
+#    + funding + TCA, full history 2020-08 → 2026-07, $100k basis) ──
+#   CAGR 92.1% · Sharpe 1.71 · Sortino 2.18 · maxDD −25.8% · Calmar 3.57
+#   PF 1.74 · 562 trades (~95/yr) · win 33.8% · avg +0.62R
+#   per year: 2020 +11.4% / 2021 +111.0% / 2022 +109.6% / 2023 +190.9% /
+#   2024 +19.5% (weakest — the family's weak-year shape) / 2025 +61.3% /
+#   2026 +76.2% — every calendar year net-positive.
+# ── Validation (2026-07-11, Validation Stack v2 --level deep, 1,615 backtests,
+#    honest ledger n_trials 52; runs/20260711T135543Z) ──
+#   * quick micro-pass: CERTIFIED 92.6 (significance/fitness/temporal/parameter)
+#   * deep (all 8 suites): **APPROVED 79.0** — zero FAILs, zero kill-switches;
+#     significance 99.3 (PSR 1.0 HAC-gated, DSR 0.979, trade p 3e-05),
+#     temporal 93.0 (OOS Sharpe 1.78 ≥ IS 1.68, 8/8 folds OOS-positive),
+#     overfit 91.4 (CPCV 1,820 paths 99.1% profitable, permutation p 0.001,
+#     random-entry p 0.0025), parameter 99.1 (plateau), asset 86.3 (survives
+#     every leave-one-out; HHI 0.10, top share BTC 18.9%), execution 100
+#     (net-positive at x3 frictions), data 84.5 (noise retention 0.84).
+#   * The single cap to 79: the drawdown-ordering WARN (observed max-DD worse
+#     than 97% of trade reorderings — loss clustering). This is the documented
+#     FAMILY property (it caps the conservative sibling and ftmo-conservative
+#     at the same 79 under v2) — a standing observation, not a defect of this
+#     book specifically.
+#
+# ── Caveats (read before deploying) ──
+#   * NOT an FTMO-line book, emphatically: worst calendar day −10.2%
+#     (2020-11-25), 33 days ≤ −5% over six years.  This is a max-growth
+#     standalone book for risk capital that can hold a −26% drawdown; for
+#     prop-firm lines use the ftmo-* books.
+#   * Win rate ~34% (let-run books eat many small scratches; the R-ladder
+#     pays for them) — psychologically different from the 44%-win sibling.
+#   * Family E's single-shot holdout was burned + formally FAILED its ratio
+#     floors in the campaign (weak-year shape) → the family demo-soak gate
+#     carries over; full-history numbers here INCLUDE that window in-sample.
+#   * Signals are identical to the conservative sibling — running both books
+#     on one account doubles into the same entries; they are alternatives,
+#     not diversifiers.
+# ════════════════════════════════════════════════════════════════════════════
+
+risk:
+  # ── Exit structure: the let-run ladder (header §2) ──
+  # tp1_fraction 0 ⇒ targets[0] (3R) is only the breakeven trigger; the book
+  # exits the full position at targets[-1] (8R) or on the 3.5-ATR chandelier
+  # trail, whichever comes first.  The middle rung is inert (vocabulary form).
+  stop_atr_mult: 2.0
+  target_r_multiples: [3.0, 5.0, 8.0]
+
+  # ── Bet size: fitted to the CAGR-90 mandate (header §5) ──
+  # r 0.0145 → 90.6% on the line; r 0.015 → 92.1% with buffer; r 0.0165 →
+  # 96.2% at −28.1%.  Quality is flat across the band — resize freely.
+  risk_per_trade: 0.015
+  max_position_pct: 1.00
+  # 8 slots: the week-open cluster needs the breadth; heat still governs
+  # total risk (header §3).
+  max_open_positions: 8
+  # Score gate OFF: the leg is mask-gated (vol_z ≥ 2.0 + EMA-200 alignment +
+  # fresh weekly-range break), exactly as certified in the sibling.
+  min_score: 0.0
+  allow_short: true
+
+  # ── Correlation-aware portfolio heat governor ──
+  # The certified 3.33 heat/r ratio, scaled to r 0.015.  Ratio 3.7 measured
+  # a collapse (header §4) — do not loosen this.
+  max_portfolio_heat: 0.05
+  corr_lookback: 30
+  corr_floor: 0.0
+  heat_brake_loss: 0.075        # ~5 trades' risk, scaled with the dial
+  heat_brake_lookback: 42
+
+  auto_withdraw:
+    enabled: false
+    base_capital: 100000.0
+
+execution:
+  slippage_bps: 5.0
+  commission_bps: 4.0            # USD-M perp taker fee ~0.04%
+  # Let-run exits (header §2): no TP1 scale-out; BE ratchet at 3R (measured
+  # inert but kept — it can only help live); 3.5-ATR chandelier on the runner.
+  tp1_fraction: 0.0
+  breakeven_after_tp1: true
+  trail_atr_mult: 3.5
+  exit_at_final_target: true
+  tca:
+    enabled: true
+    gamma_constant: 0.2
+    vol_ratio_cap: 3.0
+    simulated_capital: 0.0
+    max_participation_rate: 0.10
+    maker_spread_bps: 1.0
+    taker_spread_bps: 5.0
+    gap_multiplier: 2.0
+  # ── Perpetual-futures / margin model ──
+  futures:
+    enabled: true
+    leverage: 2.0
+    maintenance_margin_rate: 0.005
+    funding_rate: 0.0001         # ~0.01%/8h typical contango carry
+    funding_interval_hours: 8.0
+    liquidation_fee_rate: 0.0125
+
+scan:
+  provider: binance_futures      # Binance USD-M perpetual klines (fapi)
+  symbols: [BTCUSDT, ETHUSDT, SOLUSDT, BNBUSDT, ADAUSDT, DOGEUSDT, AVAXUSDT, LINKUSDT, DOTUSDT, NEARUSDT, SUIUSDT, FETUSDT, INJUSDT]
+  timeframe: 4h
+  lookback_bars: 420
+
+backtest:
+  initial_equity: 8100.0
+  bars: 13000
+  warmup_bars: 210
+  # Pinned: (a) the measured numbers are reproduced exactly; (b) an end-only
+  # binance fetch inside the validation explorer silently truncates to 1000
+  # bars and starves every fold — the start date defeats that trap.
+  start_date: "2020-08-01"
+
+paths:
+  db_path: data/breakq.db
+  runs_dir: runs
+  sessions_dir: sessions
+  jsonl_path: sessions/signals.jsonl
+  cache_dir: .cache
+  output_dir: output
+
+alerts:
+  console: true
+  jsonl: false
+
+ledger:
+  enabled: true
+  path_template: "sessions/{mode}/ledger_{date}.jsonl"
+  buffer_size: 50
+  include_vetoed: true
+  compress_on_close: false
+
+fundamentals:
+  enabled: false
+  news_provider: file
+  news_file: data/real_news.jsonl
+  calendar_file: config/historical-calendar.yaml
+  sentiment_veto: 0.5
+  sentiment_lookback_hours: 24.0
+  sentiment_half_life_hours: 6.0
+  blackout_pre_hours: 12.0
+  blackout_post_hours: 2.0
+  min_impact: high
+  cache_ttl_seconds: 300
+
+# ── Strategy: session_orb ONLY — the certified Family-E mask, UNCHANGED ──
+# CRITICAL: breakout must be EXPLICITLY disabled — `strategies:` deep-merges
+# over defaults, where breakout ships enabled.  Omitting the block runs a
+# hidden default-param breakout leg alongside this one.
+strategies:
+  breakout:
+    enabled: false
+  session_orb:
+    enabled: true
+    session: week          # ISO-week opening range (24/7 crypto's only seam)
+    range_bars: 4          # first 16h of the week; also skips the measured
+                           # early-week bleed (week-bars 1–5 are negative)
+    vol_z_min: 2.0         # the autopsy threshold: only vol_z ≥ 2.0 carries
+    use_trend_filter: true # EMA-200 alignment — aligned breaks own the edge
+
+# ── Score weights re-based for the ORB mechanism (as certified) ──
+# Even with min_score 0, same-bar signals are admitted best-score-first when
+# slots/heat are contested — with 8 slots this ordering still binds inside
+# the heat cap.  structure = range TIGHTNESS is anti-predictive for a weekly
+# range and is zeroed; volume/quality/trend carry the ordering.
+score_weights:
+  trend: 0.25
+  velocity: 0.15
+  volume: 0.35
+  quality: 0.25
+  structure: 0.00
+  rs: 0.00
+  news: 0.00
